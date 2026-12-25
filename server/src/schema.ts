@@ -381,4 +381,18 @@ CREATE TABLE IF NOT EXISTS stickers (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS stickers_owner_idx ON stickers(owner_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS qr_login_requests (
+  id uuid PRIMARY KEY,
+  code text NOT NULL,
+  token_hash text NOT NULL UNIQUE,
+  pub_box text NOT NULL,
+  device_label text NOT NULL DEFAULT 'Desktop',
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','consumed')),
+  approved_by uuid REFERENCES users(id) ON DELETE CASCADE,
+  sealed_payload text,
+  expires_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS qr_login_code_idx ON qr_login_requests(code, expires_at);
 `;

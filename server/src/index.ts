@@ -14,6 +14,7 @@ import email from './routes/email.js';
 import moments from './routes/moments.js';
 import passkeys from './routes/passkeys.js';
 import pub from './routes/public.js';
+import qr from './routes/qr.js';
 import social from './routes/social.js';
 import stickers from './routes/stickers.js';
 import {
@@ -73,6 +74,7 @@ async function cleanup(): Promise<void> {
     await q("DELETE FROM recovery_tokens WHERE expires_at < now() - interval '1 day'");
     await q("DELETE FROM auth_challenges WHERE expires_at < now() - interval '1 hour'");
     await q("DELETE FROM email_codes WHERE expires_at < now() - interval '1 day'");
+    await q("DELETE FROM qr_login_requests WHERE expires_at < now() - interval '10 minutes'");
     await q("DELETE FROM sessions WHERE expires_at < now() - interval '30 days'");
   } catch (error) {
     console.error('Cleanup failed:', error instanceof Error ? error.message : error);
@@ -125,6 +127,7 @@ async function main(): Promise<void> {
   });
 
   app.route('/api/auth', auth);
+  app.route('/api/auth/qr', qr);
   app.route('/api/email', email);
   app.route('/api/passkeys', passkeys);
   app.route('/api', pub);
