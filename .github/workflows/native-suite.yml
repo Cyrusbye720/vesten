@@ -402,6 +402,6 @@ jobs:
 
           macOS builds are ad-hoc signed and not notarized. Linux tarballs install locally with `./install.sh`.
 
-          Vesten is open source under `AGPL-3.0-only`.
+          Vesten is released under the PolyForm Noncommercial License 1.0.0 (`PolyForm-Noncommercial-1.0.0`).
           EOF
           gh release create "${GITHUB_REF_NAME}" release-files/* --repo "${GITHUB_REPOSITORY}" --title "Vesten Native ${GITHUB_REF_NAME#native-}" --notes-file "$RUNNER_TEMP/release-notes.md" --verify-tag
