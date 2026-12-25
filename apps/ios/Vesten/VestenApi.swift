@@ -21,7 +21,7 @@ final class VestenApi {
         guard let url = URL(string: "\(origin)/api\(path)") else { throw ApiError.invalid }
         var req = URLRequest(url: url)
         req.httpMethod = method
-        req.setValue("native", forHTTPHeaderField: "X-Hearth-Client")
+        req.setValue("native", forHTTPHeaderField: "X-Vesten-Client")
         req.setValue("tauri://localhost", forHTTPHeaderField: "Origin")
         req.setValue("Vesten-iOS/0.6.5", forHTTPHeaderField: "User-Agent")
         if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
@@ -313,7 +313,7 @@ final class VestenApi {
         guard let url = URL(string: "\(origin)/api/media\(extra)") else { throw ApiError.invalid }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.setValue("native", forHTTPHeaderField: "X-Hearth-Client")
+        req.setValue("native", forHTTPHeaderField: "X-Vesten-Client")
         req.setValue("tauri://localhost", forHTTPHeaderField: "Origin")
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
@@ -327,7 +327,7 @@ final class VestenApi {
     func downloadMedia(mediaId: String) async throws -> Data {
         guard let url = URL(string: "\(origin)/api/media/\(mediaId)") else { throw ApiError.invalid }
         var req = URLRequest(url: url)
-        req.setValue("native", forHTTPHeaderField: "X-Hearth-Client")
+        req.setValue("native", forHTTPHeaderField: "X-Vesten-Client")
         if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else { throw ApiError.invalid }

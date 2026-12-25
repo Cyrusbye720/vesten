@@ -43,7 +43,7 @@ export function buildPlanIcs(input: PlanIcsInput): string {
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     'BEGIN:VEVENT',
-    `UID:${input.id}@hearth.demonz.org`,
+    `UID:${input.id}@vesten.tech`,
     `DTSTAMP:${icsDate(new Date())}`,
     `DTSTART:${icsDate(start)}`,
     `DTEND:${icsDate(end)}`,

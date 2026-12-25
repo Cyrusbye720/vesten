@@ -49,7 +49,7 @@ class VestenApi(private val origin: String = "https://vesten.tech") {
         withContext(Dispatchers.IO) {
             val builder = Request.Builder()
                 .url(buildUrl(path))
-                .header("X-Hearth-Client", "native")
+                .header("X-Vesten-Client", "native")
                 .header("Origin", "tauri://localhost")
                 .header("User-Agent", "Vesten-Android/${BuildConfig.VERSION_NAME}")
             token?.let { builder.header("Authorization", "Bearer $it") }
@@ -620,7 +620,7 @@ class VestenApi(private val origin: String = "https://vesten.tech") {
             val extra = conversationId?.let { "?conversationId=${URLEncoder.encode(it, "UTF-8")}" }.orEmpty()
             val builder = Request.Builder()
                 .url(buildUrl("/media$extra"))
-                .header("X-Hearth-Client", "native")
+                .header("X-Vesten-Client", "native")
                 .header("Origin", "tauri://localhost")
                 .post(encryptedBytes.toRequestBody(octetMedia))
             token?.let { builder.header("Authorization", "Bearer $it") }
@@ -644,7 +644,7 @@ class VestenApi(private val origin: String = "https://vesten.tech") {
     suspend fun downloadMedia(mediaId: String): ByteArray = withContext(Dispatchers.IO) {
         val builder = Request.Builder()
             .url(buildUrl("/media/$mediaId"))
-            .header("X-Hearth-Client", "native")
+            .header("X-Vesten-Client", "native")
             .get()
         token?.let { builder.header("Authorization", "Bearer $it") }
         val response = try {

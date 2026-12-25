@@ -30,7 +30,7 @@ self.addEventListener('push', (event: any) => {
     body: payload.body || 'Something new is waiting for you.',
     icon: '/icons/icon-192.png',
     badge: '/icons/badge-96.png',
-    tag: payload.tag || 'hearth',
+    tag: payload.tag || 'vesten',
     data: { url: payload.url || '/' },
     renotify: false,
   };

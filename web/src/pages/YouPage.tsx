@@ -564,7 +564,7 @@ export function YouPage() {
 
   const performExport = async () => {
     const data = await api<Record<string, unknown>>('/me/export');
-    const fileName = `hearth-export-${user?.handle || 'account'}-${new Date().toISOString().slice(0, 10)}.json`;
+    const fileName = `vesten-export-${user?.handle || 'account'}-${new Date().toISOString().slice(0, 10)}.json`;
     downloadBlob(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' }), fileName);
   };
 

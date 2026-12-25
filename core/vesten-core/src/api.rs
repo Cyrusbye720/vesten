@@ -15,7 +15,7 @@ use crate::types::{
 };
 
 pub const DEFAULT_ORIGIN: &str = "https://vesten.tech";
-pub const NATIVE_CLIENT_HEADER: &str = "X-Hearth-Client";
+pub const NATIVE_CLIENT_HEADER: &str = "X-Vesten-Client";
 pub const NATIVE_CLIENT_VALUE: &str = "native";
 
 #[derive(Debug, Deserialize)]

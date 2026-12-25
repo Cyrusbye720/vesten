@@ -100,7 +100,7 @@ async function main(): Promise<void> {
       c.header('Access-Control-Allow-Origin', origin);
       c.header('Vary', 'Origin');
       c.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      c.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Hearth-Client');
+      c.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Vesten-Client, X-Hearth-Client');
       c.header('Access-Control-Max-Age', '600');
     }
     if (method === 'OPTIONS') {
@@ -108,7 +108,7 @@ async function main(): Promise<void> {
       return c.body(null, 204);
     }
     if (method !== 'GET' && method !== 'HEAD') {
-      const client = c.req.header('x-hearth-client');
+      const client = c.req.header('x-vesten-client') || c.req.header('x-hearth-client');
       if (client !== 'web' && client !== 'native') {
         throw new ApiError(403, 'CLIENT_HEADER_REQUIRED', 'Missing client header.');
       }

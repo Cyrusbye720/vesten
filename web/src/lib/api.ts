@@ -20,7 +20,7 @@ function notifyUnauthorized(path: string): void {
 }
 
 function baseHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  const headers: Record<string, string> = { 'X-Hearth-Client': isNative ? 'native' : 'web', ...extra };
+  const headers: Record<string, string> = { 'X-Vesten-Client': isNative ? 'native' : 'web', ...extra };
   if (isNative) {
     const token = getNativeToken();
     if (token) headers.Authorization = `Bearer ${token}`;

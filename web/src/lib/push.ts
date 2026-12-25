@@ -154,7 +154,7 @@ export async function showTestNotification(): Promise<boolean> {
     body: 'Notifications are working on this device.',
     icon: '/icons/icon-192.png',
     badge: '/icons/badge-96.png',
-    tag: 'hearth-test',
+    tag: 'vesten-test',
   };
   const registration = await activeRegistration();
   if (registration && 'showNotification' in registration) {

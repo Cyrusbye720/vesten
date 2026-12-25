@@ -92,7 +92,7 @@ test('ICS export produces escaped, folded RFC 5545 text', () => {
   assert.ok(ics.includes('SUMMARY:Dinner\\; with\\, friends'));
   assert.ok(ics.includes('LOCATION:Cafe\\, downtown'));
   assert.ok(ics.includes('DESCRIPTION:Bring\\\\snacks\\nand a warm coat\\n\\nPlanned in Crew on Vesten.'));
-  assert.ok(ics.includes('UID:plan-123@hearth.demonz.org'));
+  assert.ok(ics.includes('UID:plan-123@vesten.tech'));
   for (const line of ics.split('\r\n')) {
     assert.ok(line.length <= 74, `ICS line too long (${line.length}): ${line}`);
   }

@@ -195,7 +195,8 @@ export async function recordSecurityEvent(
 }
 
 export function isNativeClient(c: Context): boolean {
-  return c.req.header('x-hearth-client') === 'native';
+  const client = c.req.header('x-vesten-client') || c.req.header('x-hearth-client');
+  return client === 'native';
 }
 
 export function bearerToken(c: Context): string | null {
