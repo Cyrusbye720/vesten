@@ -125,6 +125,11 @@ struct RawConversationDTO: Codable, Identifiable {
     let role: String?
     let wrappedKey: String
     let lastReadAt: String?
+    let disappearSeconds: Int?
+    let pinnedMessageId: String?
+    let myReadReceiptsEnabled: Bool?
+    let myTypingVisible: Bool?
+    let myWallpaperMediaId: String?
     let meta: CipherEnvelopeDTO?
     let members: [ConvMemberDTO]
     let lastMessage: LastMessageDTO?
@@ -139,8 +144,32 @@ struct RawMessageDTO: Codable, Identifiable {
     let nonce: String?
     let createdAt: String
     let editedAt: String?
+    let forwarded: Bool?
+    let expiresAt: String?
     let deleted: Bool
     let reactions: [ReactionCipherDTO]?
+}
+
+struct StickerItemDTO: Codable, Identifiable {
+    let id: String
+    let mediaId: String
+    let label: String
+    let pack: String
+    let createdAt: String
+}
+
+struct QrLookupDTO: Codable {
+    let requestId: String
+    let pubBox: String
+    let deviceLabel: String
+    let expiresAt: String
+}
+
+struct SavedAccountDTO: Codable, Identifiable {
+    var id: String { userId }
+    let userId: String
+    let handle: String
+    let lastUsedAt: Double
 }
 
 struct MessagesPageDTO: Codable {

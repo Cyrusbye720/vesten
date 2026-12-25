@@ -343,6 +343,37 @@ final class VestenApi {
     func reportUser(targetUserId: String, reason: String, details: String = "") async throws {
         _ = try await fetchData(method: "POST", path: "/reports", body: ["targetUserId": targetUserId, "reason": reason, "details": details])
     }
+    func updateConversationSettings(conversationId: String, disappearSeconds: Int) async throws {
+        _ = try await fetchData(method: "PUT", path: "/conversations/\(conversationId)/settings", body: ["disappearSeconds": disappearSeconds])
+    }
+    func pinMessage(conversationId: String, messageId: String?) async throws {
+        let payload: [String: Any] = messageId.map { ["messageId": $0] } ?? ["messageId": NSNull()]
+        _ = try await fetchData(method: "PUT", path: "/conversations/\(conversationId)/pin", body: payload)
+    }
+    func updateConversationPrivacy(conversationId: String, readReceiptsEnabled: Bool? = nil, typingVisible: Bool? = nil) async throws {
+        var payload: [String: Any] = [:]
+        if let rr = readReceiptsEnabled { payload["readReceiptsEnabled"] = rr }
+        if let tv = typingVisible { payload["typingVisible"] = tv }
+        _ = try await fetchData(method: "PUT", path: "/conversations/\(conversationId)/privacy", body: payload)
+    }
+    func listStickers() async throws -> [StickerItemDTO] {
+        struct Resp: Codable { let stickers: [StickerItemDTO] }
+        return try decoder.decode(Resp.self, from: try await fetchData(method: "GET", path: "/stickers")).stickers
+    }
+    func createSticker(mediaId: String, label: String, pack: String = "Personal") async throws -> StickerItemDTO {
+        struct Resp: Codable { let sticker: StickerItemDTO }
+        return try decoder.decode(Resp.self, from: try await fetchData(method: "POST", path: "/stickers", body: ["mediaId": mediaId, "label": label, "pack": pack])).sticker
+    }
+    func deleteSticker(id: String) async throws {
+        _ = try await fetchData(method: "DELETE", path: "/stickers/\(id)")
+    }
+    func lookupQr(code: String) async throws -> QrLookupDTO {
+        let clean = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try decoder.decode(QrLookupDTO.self, from: try await fetchData(method: "GET", path: "/auth/qr/lookup?code=\(clean)"))
+    }
+    func approveQr(requestId: String, sealedKeyring: String) async throws {
+        _ = try await fetchData(method: "POST", path: "/auth/qr/approve", body: ["requestId": requestId, "sealedKeyring": sealedKeyring])
+    }
     func latestUpdate() async throws -> UpdateInfoDTO { try decoder.decode(UpdateInfoDTO.self, from: try await fetchData(method: "GET", path: "/updates/latest")) }
     func wsTicket() async throws -> String {
         let data = try await fetchData(method: "POST", path: "/ws/ticket", body: [:])
