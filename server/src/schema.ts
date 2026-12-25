@@ -371,4 +371,14 @@ CREATE TABLE IF NOT EXISTS reports (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS reports_target_idx ON reports(target_user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS stickers (
+  id uuid PRIMARY KEY,
+  owner_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  media_id uuid NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+  label text NOT NULL DEFAULT '',
+  pack text NOT NULL DEFAULT 'Personal',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS stickers_owner_idx ON stickers(owner_id, created_at DESC);
 `;

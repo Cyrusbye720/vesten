@@ -15,6 +15,7 @@ import moments from './routes/moments.js';
 import passkeys from './routes/passkeys.js';
 import pub from './routes/public.js';
 import social from './routes/social.js';
+import stickers from './routes/stickers.js';
 import {
   ApiError,
   assertAllowedOrigin,
@@ -128,6 +129,7 @@ async function main(): Promise<void> {
   app.route('/api/passkeys', passkeys);
   app.route('/api', pub);
   app.route('/api', social);
+  app.route('/api/stickers', stickers);
   app.route('/api', chat);
   app.route('/api/moments', moments);
   app.route('/api', account);
