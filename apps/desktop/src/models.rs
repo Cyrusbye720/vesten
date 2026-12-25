@@ -69,6 +69,16 @@ pub struct ConversationVm {
     pub online: bool,
     pub last_seen_at: Option<String>,
     pub other_user_id: Option<String>,
+    #[serde(default)]
+    pub disappear_seconds: u32,
+    #[serde(default)]
+    pub pinned_message_id: Option<String>,
+    #[serde(default = "default_true_model")]
+    pub my_read_receipts_enabled: bool,
+    #[serde(default = "default_true_model")]
+    pub my_typing_visible: bool,
+    #[serde(default)]
+    pub my_wallpaper_media_id: Option<String>,
     pub members: Vec<ConvMemberVm>,
 }
 
@@ -95,7 +105,13 @@ pub struct MessageVm {
     pub deleted: bool,
     pub pending: bool,
     pub failed: bool,
+    #[serde(default)]
+    pub forwarded: bool,
     pub reactions: Vec<ReactionVm>,
+}
+
+fn default_true_model() -> bool {
+    true
 }
 
 #[derive(Debug, Clone)]

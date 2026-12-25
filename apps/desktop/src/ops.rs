@@ -309,6 +309,11 @@ pub async fn load_snapshot(origin: String, token: String, ring: KeyRing) -> Resu
             online: other_online,
             last_seen_at: other_last_seen,
             other_user_id: other.map(|m| m.id.clone()),
+            disappear_seconds: c.disappear_seconds,
+            pinned_message_id: c.pinned_message_id,
+            my_read_receipts_enabled: c.my_read_receipts_enabled,
+            my_typing_visible: c.my_typing_visible,
+            my_wallpaper_media_id: c.my_wallpaper_media_id,
             members: c
                 .members
                 .into_iter()
@@ -568,6 +573,7 @@ pub fn decode_single_message(
         deleted: m.deleted,
         pending: false,
         failed: false,
+        forwarded: m.forwarded,
         reactions,
     }
 }

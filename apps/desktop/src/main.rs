@@ -1,11 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ambient;
+mod autostart;
 mod chat_cache;
 mod i18n;
 mod icons;
 mod models;
 mod ops;
+mod sticker_maker;
 mod store;
 mod theme;
 mod theme_studio;
@@ -243,6 +245,21 @@ enum Message {
     InstallUpdate,
     UpdateDownloaded(Result<String, String>),
     DismissBanner,
+    ToggleAutostart(bool),
+    SwitchAccount(String),
+    RemoveSavedAccount(String),
+    OpenUrl(String),
+    OpenMediaExternal(String, String, String),
+    PickAndSendSticker(String),
+    SetDisappearTimer(String, u32),
+    TogglePinMessage(String, Option<String>),
+    ToggleChatReadReceipts(String, bool),
+    ToggleChatTypingVisible(String, bool),
+    StartForwardMessage(Option<MessageVm>),
+    ForwardMessageTo(String, MessageVm),
+    StartQrLogin,
+    QrLoginStarted(Result<vesten_core::types::QrStartResponse, String>),
+    QrLoginPolled(Result<vesten_core::types::QrStatusResponse, String>),
     Tick,
 }
 
@@ -341,6 +358,13 @@ struct VestenDesktop {
     pin_draft: String,
     pin_error: Option<String>,
     keep_in_background: bool,
+    autostart_enabled: bool,
+    saved_accounts: Vec<store::SavedAccount>,
+    qr_code_text: Option<String>,
+    qr_poll_token: Option<String>,
+    qr_secret_box: Option<String>,
+    qr_public_box: Option<String>,
+    forward_msg: Option<MessageVm>,
     bubbles: theme::BubblePrefs,
     chat_themes: HashMap<String, store::ChatThemePref>,
 }
@@ -351,6 +375,8 @@ impl VestenDesktop {
         let session = store::load_session();
         let prefs = store::load_prefs();
         let keep_in_background = prefs.keep_in_background;
+        let autostart_enabled = autostart::is_enabled();
+        let saved_accounts = prefs.saved_accounts.clone();
         let bubbles = theme::BubblePrefs {
             outgoing: prefs.outgoing_bubble.clone(),
             incoming: prefs.incoming_bubble.clone(),
@@ -478,6 +504,13 @@ impl VestenDesktop {
             pin_draft: String::new(),
             pin_error: None,
             keep_in_background,
+            autostart_enabled,
+            saved_accounts,
+            qr_code_text: None,
+            qr_poll_token: None,
+            qr_secret_box: None,
+            qr_public_box: None,
+            forward_msg: None,
             bubbles,
             chat_themes,
         };
@@ -1140,6 +1173,12 @@ impl VestenDesktop {
                             store::set_last_login_ip(&meta.handle, &ip);
                         }
                         let _ = store::save_session(&meta);
+                        store::save_account_slot(&meta.user_id, &meta.handle);
+                        self.saved_accounts = store::load_prefs().saved_accounts;
+                        self.qr_code_text = None;
+                        self.qr_poll_token = None;
+                        self.qr_secret_box = None;
+                        self.qr_public_box = None;
                         let cached = chat_cache::load_chat_cache(&meta.user_id);
                         self.msg_cache = cached.messages;
                         self.snap.conversations = cached.conversations;
@@ -1389,6 +1428,7 @@ impl VestenDesktop {
                         got_alert = true;
                     }
                     self.last_unread_chat = Some(unread_total);
+                    tray::set_unread(unread_total);
 
                     if let Some(prev_notif) = self.last_unread_notif {
                         if snap.unread_notifications > prev_notif {
@@ -1503,6 +1543,7 @@ impl VestenDesktop {
                             let unread_total: u32 =
                                 self.snap.conversations.iter().map(|c| c.unread).sum();
                             self.last_unread_chat = Some(unread_total);
+                    tray::set_unread(unread_total);
                         }
                         self.merge_messages(loaded.messages, append_older);
                         self.msg_cache.insert(cid.clone(), self.messages.clone());
@@ -1723,6 +1764,7 @@ impl VestenDesktop {
                     deleted: false,
                     pending: true,
                     failed: false,
+                    forwarded: false,
                     reactions: Vec::new(),
                 };
                 if att.kind == "image" {
@@ -1818,6 +1860,7 @@ impl VestenDesktop {
                     deleted: false,
                     pending: true,
                     failed: false,
+                    forwarded: false,
                     reactions: Vec::new(),
                 };
                 self.messages.push(optimistic);
@@ -2911,6 +2954,340 @@ impl VestenDesktop {
                 self.keep_in_background = v;
                 self.persist_prefs();
             }
+            Message::ToggleAutostart(v) => {
+                match autostart::set_enabled(v) {
+                    Ok(()) => {
+                        self.autostart_enabled = v;
+                        let mut prefs = store::load_prefs();
+                        prefs.autostart_enabled = v;
+                        let _ = store::save_prefs(&prefs);
+                        self.notice = Some(if v {
+                            "Launch on startup enabled.".to_string()
+                        } else {
+                            "Launch on startup disabled.".to_string()
+                        });
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+            }
+            Message::SwitchAccount(handle) => {
+                self.auth_handle = handle;
+                self.auth_tab = 0;
+                return self.update(Message::SignOut);
+            }
+            Message::RemoveSavedAccount(id) => {
+                store::remove_account_slot(&id);
+                self.saved_accounts = store::load_prefs().saved_accounts;
+            }
+            Message::OpenUrl(url) => {
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    let _ = open::that(url);
+                }
+            }
+            Message::OpenMediaExternal(cid, mid, name) => {
+                let Some(meta) = self.session.clone() else {
+                    return Task::none();
+                };
+                let Some(conv) = self.snap.conversations.iter().find(|c| c.id == cid).cloned() else {
+                    return Task::none();
+                };
+                let origin = self.origin.clone();
+                return Task::perform(
+                    async move {
+                        let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
+                        api.set_token(Some(meta.token));
+                        let enc = api.download_media(&mid).await.map_err(|e| e.to_string())?;
+                        let bytes = vesten_core::crypto::decrypt_blob(&conv.key_b64, &enc)
+                            .map_err(|e| e.to_string())?;
+                        let ext = std::path::Path::new(&name)
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("bin");
+                        let path = std::env::temp_dir().join(format!("vesten-{mid}.{ext}"));
+                        std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+                        let _ = open::that(&path);
+                        Ok("Opened media in default player.".to_string())
+                    },
+                    Message::ActionDone,
+                );
+            }
+            Message::PickAndSendSticker(cid) => {
+                let Some(meta) = self.session.clone() else {
+                    return Task::none();
+                };
+                let Some(conv) = self.snap.conversations.iter().find(|c| c.id == cid).cloned() else {
+                    return Task::none();
+                };
+                let origin = self.origin.clone();
+                let picked = rfd::FileDialog::new()
+                    .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                    .pick_file();
+                let Some(path) = picked else {
+                    return Task::none();
+                };
+                let raw = match std::fs::read(&path) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        self.error = Some(e.to_string());
+                        return Task::none();
+                    }
+                };
+                let sticker_png = match sticker_maker::build_sticker_png(
+                    &raw,
+                    sticker_maker::StickerShape::Circle,
+                    true,
+                    true,
+                ) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        self.error = Some(e);
+                        return Task::none();
+                    }
+                };
+                return Task::perform(
+                    async move {
+                        let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
+                        api.set_token(Some(meta.token));
+                        let enc = encrypt_blob(&conv.key_b64, &sticker_png)
+                            .map_err(|e| e.to_string())?;
+                        let media_id = api
+                            .upload_media(enc, Some(&cid))
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let env = encrypt_media_message(
+                            &conv.key_b64,
+                            "",
+                            &media_id,
+                            "Sticker",
+                            "image/png",
+                            "sticker",
+                            sticker_png.len() as u64,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        let msg_id = generate_id();
+                        api.send_message(&cid, &msg_id, &env.ciphertext, &env.nonce, None)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Ok("Sticker sent.".to_string())
+                    },
+                    Message::ActionDone,
+                );
+            }
+            Message::SetDisappearTimer(cid, secs) => {
+                let Some(meta) = self.session.clone() else {
+                    return Task::none();
+                };
+                if let Some(c) = self.snap.conversations.iter_mut().find(|c| c.id == cid) {
+                    c.disappear_seconds = secs;
+                }
+                let origin = self.origin.clone();
+                return Task::perform(
+                    async move {
+                        let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
+                        api.set_token(Some(meta.token));
+                        api.update_conversation_settings(&cid, secs)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Ok(if secs == 0 {
+                            "Disappearing messages turned off.".to_string()
+                        } else {
+                            "Disappearing timer updated.".to_string()
+                        })
+                    },
+                    Message::ActionDone,
+                );
+            }
+            Message::TogglePinMessage(cid, mid) => {
+                let Some(meta) = self.session.clone() else {
+                    return Task::none();
+                };
+                if let Some(c) = self.snap.conversations.iter_mut().find(|c| c.id == cid) {
+                    c.pinned_message_id = mid.clone();
+                }
+                let origin = self.origin.clone();
+                return Task::perform(
+                    async move {
+                        let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
+                        api.set_token(Some(meta.token));
+                        api.pin_message(&cid, mid.as_deref())
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Ok(if mid.is_some() {
+                            "Message pinned.".to_string()
+                        } else {
+                            "Message unpinned.".to_string()
+                        })
+                    },
+                    Message::ActionDone,
+                );
+            }
+            Message::ToggleChatReadReceipts(cid, enabled) => {
+                let Some(meta) = self.session.clone() else {
+                    return Task::none();
+                };
+                if let Some(c) = self.snap.conversations.iter_mut().find(|c| c.id == cid) {
+                    c.my_read_receipts_enabled = enabled;
+                }
+                let origin = self.origin.clone();
+                return Task::perform(
+                    async move {
+                        let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
+                        api.set_token(Some(meta.token));
+                        api.update_conversation_privacy(&cid, Some(enabled), None, None)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Ok("Read receipt setting saved.".to_string())
+                    },
+                    Message::ActionDone,
+                );
+            }
+            Message::ToggleChatTypingVisible(cid, enabled) => {
+                let Some(meta) = self.session.clone() else {
+                    return Task::none();
+                };
+                if let Some(c) = self.snap.conversations.iter_mut().find(|c| c.id == cid) {
+                    c.my_typing_visible = enabled;
+                }
+                let origin = self.origin.clone();
+                return Task::perform(
+                    async move {
+                        let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
+                        api.set_token(Some(meta.token));
+                        api.update_conversation_privacy(&cid, None, Some(enabled), None)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Ok("Typing visibility setting saved.".to_string())
+                    },
+                    Message::ActionDone,
+                );
+            }
+            Message::StartForwardMessage(m) => {
+                self.forward_msg = m;
+            }
+            Message::ForwardMessageTo(target_cid, msg) => {
+                let Some(meta) = self.session.clone() else {
+                    return Task::none();
+                };
+                let Some(target) = self.snap.conversations.iter().find(|c| c.id == target_cid).cloned() else {
+                    return Task::none();
+                };
+                self.forward_msg = None;
+                let origin = self.origin.clone();
+                return Task::perform(
+                    async move {
+                        let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
+                        api.set_token(Some(meta.token));
+                        let env = encrypt_text_message(&target.key_b64, &msg.text)
+                            .map_err(|e| e.to_string())?;
+                        let id = generate_id();
+                        api.send_message_forwarded(&target_cid, &id, &env.ciphertext, &env.nonce, true)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Ok("Message forwarded.".to_string())
+                    },
+                    Message::ActionDone,
+                );
+            }
+            Message::StartQrLogin => {
+                let ring = create_key_ring();
+                self.qr_public_box = Some(ring.box_public_key.clone());
+                self.qr_secret_box = Some(ring.box_private_key.clone());
+                let pub_box = ring.box_public_key;
+                let origin = self.origin.clone();
+                return Task::perform(
+                    async move {
+                        let api = ApiClient::new(origin).map_err(|e| e.to_string())?;
+                        api.qr_start(&pub_box, "Vesten Desktop")
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::QrLoginStarted,
+                );
+            }
+            Message::QrLoginStarted(res) => match res {
+                Ok(started) => {
+                    self.qr_code_text = Some(started.code);
+                    self.qr_poll_token = Some(started.poll_token.clone());
+                    let origin = self.origin.clone();
+                    let poll_tok = started.poll_token;
+                    return Task::perform(
+                        async move {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            let api = ApiClient::new(origin).map_err(|e| e.to_string())?;
+                            api.qr_status(&poll_tok).await.map_err(|e| e.to_string())
+                        },
+                        Message::QrLoginPolled,
+                    );
+                }
+                Err(e) => self.error = Some(e),
+            },
+            Message::QrLoginPolled(res) => match res {
+                Ok(st) if st.status == "approved" => {
+                    if let (Some(tok), Some(user), Some(sealed), Some(pk), Some(sk)) = (
+                        st.token,
+                        st.user,
+                        st.sealed_keyring,
+                        self.qr_public_box.clone(),
+                        self.qr_secret_box.clone(),
+                    ) {
+                        if let Ok(env_val) = serde_json::from_str::<serde_json::Value>(&sealed) {
+                            if let (Some(wk), Some(n), Some(c)) = (
+                                env_val.get("k").and_then(|v| v.as_str()),
+                                env_val.get("n").and_then(|v| v.as_str()),
+                                env_val.get("c").and_then(|v| v.as_str()),
+                            ) {
+                                if let Ok(temp_k) = vesten_core::crypto::unwrap_key_for(wk, &pk, &sk) {
+                                    if let Ok(raw) = vesten_core::crypto::decrypt_with_key(
+                                        &temp_k,
+                                        &vesten_core::crypto::CipherEnvelope {
+                                            ciphertext: c.to_string(),
+                                            nonce: n.to_string(),
+                                        },
+                                    ) {
+                                        if let Ok(ring) =
+                                            serde_json::from_str::<vesten_core::crypto::KeyRing>(&raw)
+                                        {
+                                            let meta = store::SessionMeta {
+                                                user_id: user.id,
+                                                handle: user.handle,
+                                                token: tok,
+                                                key_ring: Some(ring),
+                                            };
+                                            return self.update(Message::AuthDone(Ok((
+                                                meta,
+                                                Vec::new(),
+                                                None,
+                                            ))));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    self.error = Some("Pairing payload could not be unlocked.".to_string());
+                }
+                Ok(st) if st.status == "pending" => {
+                    if let Some(poll_tok) = self.qr_poll_token.clone() {
+                        let origin = self.origin.clone();
+                        return Task::perform(
+                            async move {
+                                tokio::time::sleep(Duration::from_secs(2)).await;
+                                let api = ApiClient::new(origin).map_err(|e| e.to_string())?;
+                                api.qr_status(&poll_tok).await.map_err(|e| e.to_string())
+                            },
+                            Message::QrLoginPolled,
+                        );
+                    }
+                }
+                Ok(_) => {
+                    self.qr_code_text = None;
+                    self.qr_poll_token = None;
+                }
+                Err(_) => {
+                    self.qr_code_text = None;
+                    self.qr_poll_token = None;
+                }
+            },
             Message::SetChatThemePreset(cid, out_hex, in_hex, bg_hex) => {
                 let entry = self.chat_themes.entry(cid).or_default();
                 entry.outgoing = out_hex;
@@ -3921,6 +4298,35 @@ impl VestenDesktop {
                     .style(theme::frost_input)
                     .padding(11),
             );
+            if self.auth_tab == 0 {
+                if let Some(code) = &self.qr_code_text {
+                    card = card.push(
+                        container(
+                            column![
+                                text("Pairing code").size(11).color(theme::muted()),
+                                text(code.as_str()).size(26).color(theme::accent()),
+                                text("Enter this code in Settings > Link desktop device on your phone or web app.")
+                                    .size(11)
+                                    .color(theme::muted()),
+                            ]
+                            .spacing(4)
+                            .align_x(Alignment::Center)
+                            .width(Length::Fill),
+                        )
+                        .padding(12)
+                        .width(Length::Fill)
+                        .style(theme::surface_card),
+                    );
+                } else {
+                    card = card.push(
+                        button(text("Pair with phone / web code").size(12))
+                            .on_press(Message::StartQrLogin)
+                            .style(theme::soft_button)
+                            .padding([8, 14])
+                            .width(Length::Fill),
+                    );
+                }
+            }
             if self.auth_tab == 1 {
                 if let Some((avail, reason)) = &self.handle_avail {
                     card = card.push(
@@ -5205,7 +5611,17 @@ impl VestenDesktop {
                 }
             }
             if let Some(mid) = &m.media_id {
-                if let Some(h) = self.media_handles.get(mid) {
+                let kind_str = m.media_kind.as_deref().unwrap_or("file");
+                if kind_str == "sticker" {
+                    if let Some(h) = self.media_handles.get(mid) {
+                        inner = inner.push(
+                            iced_image(h.clone())
+                                .width(Length::Fixed(140.0))
+                                .height(Length::Fixed(140.0))
+                                .content_fit(iced::ContentFit::Contain),
+                        );
+                    }
+                } else if let Some(h) = self.media_handles.get(mid) {
                     inner = inner.push(
                         button(
                             iced_image(h.clone())
@@ -5219,15 +5635,28 @@ impl VestenDesktop {
                         .style(theme::ghost_button),
                     );
                 } else {
+                    let name_val = m.media_name.clone().unwrap_or_else(|| "attachment".to_string());
+                    let label = if kind_str == "video" {
+                        format!("Play video: {name_val}")
+                    } else if kind_str == "voice" {
+                        "Play voice note".to_string()
+                    } else {
+                        format!("{kind_str}: {name_val}")
+                    };
                     inner = inner.push(
-                        text(format!(
-                            "{}: {}",
-                            m.media_kind.as_deref().unwrap_or("File"),
-                            m.media_name.as_deref().unwrap_or("attachment")
-                        ))
-                        .size(12),
+                        button(text(label).size(12).color(theme::accent()))
+                            .on_press(Message::OpenMediaExternal(
+                                cid.to_string(),
+                                mid.clone(),
+                                name_val,
+                            ))
+                            .style(theme::soft_button)
+                            .padding([6, 10]),
                     );
                 }
+            }
+            if m.forwarded && !m.deleted {
+                inner = inner.push(text("Forwarded").size(10).color(theme::muted()));
             }
             if !m.text.is_empty() {
                 let chat_font = self
@@ -5243,6 +5672,32 @@ impl VestenDesktop {
                     ))
                     .size(chat_font),
                 );
+                let urls: Vec<String> = m
+                    .text
+                    .split_whitespace()
+                    .filter(|w| w.starts_with("https://") || w.starts_with("http://"))
+                    .map(|w| w.trim_end_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ')' | ']' | ';')).to_string())
+                    .take(2)
+                    .collect();
+                if !urls.is_empty() {
+                    let mut url_row = row![].spacing(6);
+                    for u in urls {
+                        let label = u
+                            .trim_start_matches("https://")
+                            .trim_start_matches("http://")
+                            .split('/')
+                            .next()
+                            .unwrap_or("Open link")
+                            .to_string();
+                        url_row = url_row.push(
+                            button(text(format!("Open {label}")).size(11).color(theme::accent()))
+                                .on_press(Message::OpenUrl(u))
+                                .style(theme::soft_button)
+                                .padding([3, 8]),
+                        );
+                    }
+                    inner = inner.push(url_row);
+                }
             }
 
             let time_str = time_util::format_clock_hm(&m.created_at);
@@ -5255,6 +5710,25 @@ impl VestenDesktop {
                     .push(
                         button(icons::render(Icon::Reply, 12.0, theme::muted()))
                             .on_press(Message::SetReplyTo(Some(m.clone())))
+                            .style(theme::ghost_button)
+                            .padding([2, 5]),
+                    )
+                    .push(
+                        button(text("Pin").size(10).color(theme::muted()))
+                            .on_press(Message::TogglePinMessage(
+                                cid.to_string(),
+                                if conv.and_then(|c| c.pinned_message_id.as_deref()) == Some(m.id.as_str()) {
+                                    None
+                                } else {
+                                    Some(m.id.clone())
+                                },
+                            ))
+                            .style(theme::ghost_button)
+                            .padding([2, 5]),
+                    )
+                    .push(
+                        button(text("Fwd").size(10).color(theme::muted()))
+                            .on_press(Message::StartForwardMessage(Some(m.clone())))
                             .style(theme::ghost_button)
                             .padding([2, 5]),
                     )
@@ -5406,6 +5880,57 @@ impl VestenDesktop {
         }
 
         let mut bottom = column![];
+        if let Some(fwd) = &self.forward_msg {
+            let mut fwd_row = row![
+                text("Forward to:").size(12).color(theme::ink()),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            for target in self.snap.conversations.iter().filter(|c| c.id != cid).take(5) {
+                fwd_row = fwd_row.push(
+                    button(text(target.title.as_str()).size(11))
+                        .on_press(Message::ForwardMessageTo(target.id.clone(), fwd.clone()))
+                        .style(theme::soft_button)
+                        .padding([4, 8]),
+                );
+            }
+            fwd_row = fwd_row.push(
+                button(text("Cancel").size(11))
+                    .on_press(Message::StartForwardMessage(None))
+                    .style(theme::ghost_button)
+                    .padding([4, 8]),
+            );
+            bottom = bottom.push(
+                container(fwd_row)
+                    .padding([8, 16])
+                    .width(Length::Fill)
+                    .style(theme::elevated_card),
+            );
+        }
+        if let Some(pinned_id) = conv.and_then(|c| c.pinned_message_id.as_deref()) {
+            if let Some(pm) = self.messages.iter().find(|x| x.id == pinned_id) {
+                let preview: String = pm.text.chars().take(60).collect();
+                bottom = bottom.push(
+                    container(
+                        row![
+                            text(format!("Pinned: {preview}"))
+                                .size(12)
+                                .color(theme::accent())
+                                .width(Length::Fill),
+                            button(icons::render(Icon::Close, 13.0, theme::muted()))
+                                .on_press(Message::TogglePinMessage(cid.to_string(), None))
+                                .style(theme::ghost_button)
+                                .padding([2, 6]),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([6, 16])
+                    .width(Length::Fill)
+                    .style(theme::surface_card),
+                );
+            }
+        }
         if self.edit_msg_id.is_some() {
             bottom = bottom.push(
                 container(
@@ -5456,6 +5981,10 @@ impl VestenDesktop {
         bottom = bottom.push(
             container(
                 row![
+                    button(text("Sticker").size(11).color(theme::accent()))
+                        .on_press(Message::PickAndSendSticker(cid.to_string()))
+                        .style(theme::soft_button)
+                        .padding([10, 10]),
                     button(icons::render(Icon::Image, 16.0, theme::accent()))
                         .on_press(Message::PickChatImage)
                         .style(theme::soft_button)
@@ -5911,6 +6440,50 @@ impl VestenDesktop {
                     preset_row,
                     corner_row,
                     size_row,
+                ]
+                .spacing(12),
+            )
+            .padding(20)
+            .width(Length::Fill)
+            .style(theme::surface_card),
+            container(
+                column![
+                    text("Chat privacy & timer").size(15).color(theme::ink()),
+                    row![
+                        text("Disappear").size(12).color(theme::muted()).width(Length::Fixed(74.0)),
+                        button(text("Off").size(12))
+                            .on_press(Message::SetDisappearTimer(cid.to_string(), 0))
+                            .style(if conv.map(|c| c.disappear_seconds).unwrap_or(0) == 0 {
+                                theme::primary_button
+                            } else {
+                                theme::soft_button
+                            })
+                            .padding([6, 12]),
+                        button(text("24h").size(12))
+                            .on_press(Message::SetDisappearTimer(cid.to_string(), 86400))
+                            .style(if conv.map(|c| c.disappear_seconds).unwrap_or(0) == 86400 {
+                                theme::primary_button
+                            } else {
+                                theme::soft_button
+                            })
+                            .padding([6, 12]),
+                        button(text("7d").size(12))
+                            .on_press(Message::SetDisappearTimer(cid.to_string(), 604800))
+                            .style(if conv.map(|c| c.disappear_seconds).unwrap_or(0) == 604800 {
+                                theme::primary_button
+                            } else {
+                                theme::soft_button
+                            })
+                            .padding([6, 12]),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    toggler(conv.map(|c| c.my_read_receipts_enabled).unwrap_or(true))
+                        .label("Send read receipts in this chat")
+                        .on_toggle(move |v| Message::ToggleChatReadReceipts(cid.to_string(), v)),
+                    toggler(conv.map(|c| c.my_typing_visible).unwrap_or(true))
+                        .label("Show typing indicator in this chat")
+                        .on_toggle(move |v| Message::ToggleChatTypingVisible(cid.to_string(), v)),
                 ]
                 .spacing(12),
             )
@@ -6704,6 +7277,9 @@ impl VestenDesktop {
                     toggler(self.keep_in_background)
                         .label("Keep running in system tray when closed")
                         .on_toggle(Message::ToggleKeepInBackground),
+                    toggler(self.autostart_enabled)
+                        .label("Launch Vesten on login")
+                        .on_toggle(Message::ToggleAutostart),
                     text("When enabled, closing the window keeps Vesten running quietly in the background so message and activity alerts still arrive.")
                         .size(12)
                         .color(theme::muted()),
@@ -6713,6 +7289,52 @@ impl VestenDesktop {
             .padding(16)
             .width(Length::Fill)
             .style(theme::surface_card),
+            {
+                let mut acct_col = column![
+                    row![
+                        text("Accounts").size(15).color(theme::ink()).width(Length::Fill),
+                        button(text("Add account").size(12))
+                            .on_press(Message::SignOut)
+                            .style(theme::soft_button)
+                            .padding([6, 12]),
+                    ]
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(8);
+                for acc in &self.saved_accounts {
+                    let is_current = acc.user_id == self.snap.user_id;
+                    let mut r = row![
+                        text(format!("@{}", acc.handle))
+                            .size(13)
+                            .color(if is_current { theme::accent() } else { theme::ink() })
+                            .width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+                    if is_current {
+                        r = r.push(text("Active").size(11).color(theme::muted()));
+                    } else {
+                        r = r
+                            .push(
+                                button(text("Switch").size(11))
+                                    .on_press(Message::SwitchAccount(acc.handle.clone()))
+                                    .style(theme::soft_button)
+                                    .padding([4, 10]),
+                            )
+                            .push(
+                                button(text("Remove").size(11))
+                                    .on_press(Message::RemoveSavedAccount(acc.user_id.clone()))
+                                    .style(theme::ghost_button)
+                                    .padding([4, 8]),
+                            );
+                    }
+                    acct_col = acct_col.push(r);
+                }
+                container(acct_col)
+                    .padding(16)
+                    .width(Length::Fill)
+                    .style(theme::surface_card)
+            },
             container(
                 column![
                     text(self.t(TextKey::Privacy)).size(15).color(theme::ink()),
