@@ -30,6 +30,13 @@ pub struct ChatThemePref {
     pub font_size: Option<u32>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SavedAccount {
+    pub user_id: String,
+    pub handle: String,
+    pub last_used: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppPrefs {
     #[serde(default = "default_language")]
@@ -60,6 +67,10 @@ pub struct AppPrefs {
     pub message_font_size: u32,
     #[serde(default, rename = "chatThemes")]
     pub chat_themes: HashMap<String, ChatThemePref>,
+    #[serde(default, rename = "autostartEnabled")]
+    pub autostart_enabled: bool,
+    #[serde(default, rename = "savedAccounts")]
+    pub saved_accounts: Vec<SavedAccount>,
 }
 
 fn default_true() -> bool {
@@ -99,6 +110,8 @@ impl Default for AppPrefs {
             bubble_radius: default_bubble_radius(),
             message_font_size: default_message_font_size(),
             chat_themes: HashMap::new(),
+            autostart_enabled: false,
+            saved_accounts: Vec::new(),
         }
     }
 }
@@ -277,4 +290,31 @@ pub fn clear_session() {
     if let Some(path) = meta_path() {
         let _ = fs::remove_file(path);
     }
+}
+
+pub fn save_account_slot(user_id: &str, handle: &str) {
+    let mut prefs = load_prefs();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    prefs.saved_accounts.retain(|a| a.user_id != user_id && a.handle != handle);
+    prefs.saved_accounts.insert(
+        0,
+        SavedAccount {
+            user_id: user_id.to_string(),
+            handle: handle.to_string(),
+            last_used: now,
+        },
+    );
+    prefs.saved_accounts.truncate(6);
+    let _ = save_prefs(&prefs);
+}
+
+pub fn remove_account_slot(user_id_or_handle: &str) {
+    let mut prefs = load_prefs();
+    prefs
+        .saved_accounts
+        .retain(|a| a.user_id != user_id_or_handle && a.handle != user_id_or_handle);
+    let _ = save_prefs(&prefs);
 }
