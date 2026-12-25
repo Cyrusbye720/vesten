@@ -1,0 +1,45 @@
+package tech.vesten.app.data
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import androidx.core.app.RemoteInput
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import uniffi.vesten_core.encryptTextMessage
+import uniffi.vesten_core.generateId
+import uniffi.vesten_core.unwrapKeyFor
+
+class NotificationReplyReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != NotificationHelper.ACTION_REPLY) return
+        val conversationId = intent.getStringExtra("conversationId") ?: return
+        val replyText = RemoteInput.getResultsFromIntent(intent)
+            ?.getCharSequence(NotificationHelper.KEY_TEXT_REPLY)
+            ?.toString()
+            ?.trim()
+            .orEmpty()
+        if (replyText.isEmpty()) return
+
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val store = VestenStore(context)
+                val token = store.token ?: return@launch
+                val ring = store.loadKeyRing() ?: return@launch
+                val api = VestenApi()
+                api.token = token
+                val convs = api.conversations()
+                val conv = convs.firstOrNull { it.id == conversationId } ?: return@launch
+                val convKey = unwrapKeyFor(conv.wrappedKey, ring.boxPublicKey, ring.boxPrivateKey)
+                val env = encryptTextMessage(convKey, replyText)
+                api.sendMessage(conversationId, generateId(), env.ciphertext, env.nonce, null)
+                NotificationHelper.cancelConversation(context, conversationId)
+            } catch (_: Exception) {
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+}

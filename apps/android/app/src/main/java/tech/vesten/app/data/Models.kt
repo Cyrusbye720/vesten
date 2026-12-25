@@ -141,6 +141,11 @@ data class RawConversationDto(
     val role: String = "member",
     val wrappedKey: String,
     val lastReadAt: String? = null,
+    val disappearSeconds: Int = 0,
+    val pinnedMessageId: String? = null,
+    val myReadReceiptsEnabled: Boolean = true,
+    val myTypingVisible: Boolean = true,
+    val myWallpaperMediaId: String? = null,
     val meta: CipherEnvelopeDto? = null,
     val members: List<ConversationMemberDto> = emptyList(),
     val lastMessage: LastMessageDto? = null,
@@ -163,8 +168,34 @@ data class RawMessageDto(
     val nonce: String? = null,
     val createdAt: String = "",
     val editedAt: String? = null,
+    val forwarded: Boolean = false,
+    val expiresAt: String? = null,
     val deleted: Boolean = false,
     val reactions: List<ReactionCipherDto> = emptyList(),
+)
+
+@Serializable
+data class StickerItemDto(
+    val id: String,
+    val mediaId: String,
+    val label: String = "",
+    val pack: String = "Personal",
+    val createdAt: String = "",
+)
+
+@Serializable
+data class QrLookupDto(
+    val requestId: String,
+    val pubBox: String,
+    val deviceLabel: String = "Vesten Desktop",
+    val expiresAt: String = "",
+)
+
+@Serializable
+data class SavedAccountDto(
+    val userId: String,
+    val handle: String,
+    val lastUsedAt: Long = 0L,
 )
 
 @Serializable

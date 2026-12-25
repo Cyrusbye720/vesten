@@ -669,6 +669,83 @@ class VestenApi(private val origin: String = "https://vesten.tech") {
         request("POST", "/notifications/read")
     }
 
+    suspend fun updateConversationSettings(conversationId: String, disappearSeconds: Int) {
+        request("PUT", "/conversations/$conversationId/settings", buildJsonObject {
+            put("disappearSeconds", disappearSeconds)
+        })
+    }
+
+    suspend fun pinMessage(conversationId: String, messageId: String?) {
+        request("PUT", "/conversations/$conversationId/pin", buildJsonObject {
+            if (messageId == null) put("messageId", kotlinx.serialization.json.JsonNull)
+            else put("messageId", messageId)
+        })
+    }
+
+    suspend fun updateConversationPrivacy(
+        conversationId: String,
+        readReceiptsEnabled: Boolean? = null,
+        typingVisible: Boolean? = null,
+        wallpaperMediaId: String? = null,
+        clearWallpaper: Boolean = false,
+    ) {
+        request("PUT", "/conversations/$conversationId/privacy", buildJsonObject {
+            readReceiptsEnabled?.let { put("readReceiptsEnabled", it) }
+            typingVisible?.let { put("typingVisible", it) }
+            if (clearWallpaper) put("wallpaperMediaId", kotlinx.serialization.json.JsonNull)
+            else if (wallpaperMediaId != null) put("wallpaperMediaId", wallpaperMediaId)
+        })
+    }
+
+    suspend fun sendMessageForwarded(
+        conversationId: String,
+        messageId: String,
+        ciphertext: String,
+        nonce: String,
+    ): RawMessageDto {
+        val obj = json.parseToJsonElement(
+            request("POST", "/conversations/$conversationId/messages", buildJsonObject {
+                put("id", messageId)
+                put("ciphertext", ciphertext)
+                put("nonce", nonce)
+                put("forwarded", true)
+            }),
+        ).jsonObject
+        return json.decodeFromJsonElement(obj["message"]!!)
+    }
+
+    suspend fun listStickers(): List<StickerItemDto> {
+        val obj = json.parseToJsonElement(request("GET", "/stickers")).jsonObject
+        return json.decodeFromJsonElement(obj["stickers"]!!)
+    }
+
+    suspend fun createSticker(mediaId: String, label: String, pack: String = "Personal"): StickerItemDto {
+        val obj = json.parseToJsonElement(
+            request("POST", "/stickers", buildJsonObject {
+                put("mediaId", mediaId)
+                put("label", label)
+                put("pack", pack)
+            }),
+        ).jsonObject
+        return json.decodeFromJsonElement(obj["sticker"]!!)
+    }
+
+    suspend fun deleteSticker(stickerId: String) {
+        request("DELETE", "/stickers/$stickerId")
+    }
+
+    suspend fun lookupQr(code: String): QrLookupDto {
+        val enc = URLEncoder.encode(code.trim(), "UTF-8")
+        return json.decodeFromString(request("GET", "/auth/qr/lookup?code=$enc"))
+    }
+
+    suspend fun approveQr(requestId: String, sealedKeyring: String) {
+        request("POST", "/auth/qr/approve", buildJsonObject {
+            put("requestId", requestId)
+            put("sealedKeyring", sealedKeyring)
+        })
+    }
+
     suspend fun registerFcmToken(fcmToken: String) {
         val body = buildJsonObject {
             put("token", fcmToken)

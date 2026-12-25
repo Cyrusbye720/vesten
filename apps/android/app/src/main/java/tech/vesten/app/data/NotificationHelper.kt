@@ -12,6 +12,7 @@ import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import tech.vesten.app.MainActivity
 import tech.vesten.app.R
@@ -19,6 +20,8 @@ import tech.vesten.app.R
 object NotificationHelper {
     const val CHANNEL_MESSAGES = "vesten_messages_v2"
     const val CHANNEL_ACTIVITY = "vesten_activity_v2"
+    const val ACTION_REPLY = "tech.vesten.app.ACTION_REPLY"
+    const val KEY_TEXT_REPLY = "key_text_reply"
     private const val BRAND_COLOR = 0xFFD89A8E.toInt()
     private val VIBRATION_PATTERN = longArrayOf(0, 220, 100, 220)
     private val activeActivityIds = mutableSetOf<Int>()
@@ -147,7 +150,7 @@ object NotificationHelper {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(context, channelId)
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(BRAND_COLOR)
             .setContentTitle(title)
@@ -159,7 +162,35 @@ object NotificationHelper {
             .setVibrate(VIBRATION_PATTERN)
             .setAutoCancel(true)
             .setContentIntent(pi)
-            .build()
-        NotificationManagerCompat.from(context).notify(id, notification)
+        if (!conversationId.isNullOrBlank() && channelId == CHANNEL_MESSAGES) {
+            val remoteInput = RemoteInput.Builder(KEY_TEXT_REPLY)
+                .setLabel("Reply")
+                .build()
+            val replyIntent = Intent(context, NotificationReplyReceiver::class.java).apply {
+                action = ACTION_REPLY
+                putExtra("conversationId", conversationId)
+            }
+            val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val replyPendingIntent = PendingIntent.getBroadcast(
+                context,
+                id + 5000,
+                replyIntent,
+                replyFlags,
+            )
+            val replyAction = NotificationCompat.Action.Builder(
+                R.drawable.ic_notification,
+                "Reply",
+                replyPendingIntent,
+            )
+                .addRemoteInput(remoteInput)
+                .setAllowGeneratedReplies(true)
+                .build()
+            builder.addAction(replyAction)
+        }
+        NotificationManagerCompat.from(context).notify(id, builder.build())
     }
 }

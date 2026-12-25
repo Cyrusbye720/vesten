@@ -53,6 +53,30 @@ class VestenStore(context: Context) {
             prefs.edit().putBoolean("notif_prompted", value).apply()
         }
 
+    var cachedUnreadCount: Int
+        get() = prefs.getInt("cached_unread_count", 0)
+        set(value) {
+            prefs.edit().putInt("cached_unread_count", value.coerceAtLeast(0)).apply()
+        }
+
+    fun loadSavedAccounts(): List<SavedAccountDto> {
+        val raw = prefs.getString("saved_accounts_json", null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<SavedAccountDto>>(raw) }.getOrDefault(emptyList())
+    }
+
+    fun saveAccountSlot(userId: String, handle: String) {
+        val current = loadSavedAccounts().filterNot { it.userId == userId || it.handle == handle }
+        val next = (listOf(SavedAccountDto(userId, handle, System.currentTimeMillis())) + current).take(6)
+        val encoded = runCatching { json.encodeToString(next) }.getOrDefault("[]")
+        prefs.edit().putString("saved_accounts_json", encoded).apply()
+    }
+
+    fun removeAccountSlot(idOrHandle: String) {
+        val next = loadSavedAccounts().filterNot { it.userId == idOrHandle || it.handle == idOrHandle }
+        val encoded = runCatching { json.encodeToString(next) }.getOrDefault("[]")
+        prefs.edit().putString("saved_accounts_json", encoded).apply()
+    }
+
     var activeThemeId: String
         get() = prefs.getString("active_theme_id", VestenThemePresets.SYSTEM_ID) ?: VestenThemePresets.SYSTEM_ID
         set(value) {
