@@ -1,0 +1,88 @@
+name: publish-existing
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag'
+        required: true
+        type: string
+      main_run_id:
+        description: 'Main suite run ID'
+        required: true
+        type: string
+      ios_run_id:
+        description: 'iOS artifact run ID'
+        required: false
+        default: ''
+        type: string
+      desktop_run_id:
+        description: 'Desktop override run ID'
+        required: false
+        default: ''
+        type: string
+      clobber:
+        description: 'Replace assets on existing release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - name: Download artifacts, verify checksums, and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          MAIN_RUN: ${{ inputs.main_run_id }}
+          IOS_RUN: ${{ inputs.ios_run_id }}
+          DESKTOP_RUN: ${{ inputs.desktop_run_id }}
+          CLOBBER: ${{ inputs.clobber }}
+        run: |
+          set -euo pipefail
+          rm -rf raw out
+          mkdir -p raw out
+          gh run download "$MAIN_RUN" -R "$GITHUB_REPOSITORY" -D raw
+          if [ -n "$IOS_RUN" ]; then
+            rm -rf raw/vesten-ios-swiftui
+            gh run download "$IOS_RUN" -R "$GITHUB_REPOSITORY" -n vesten-ios-swiftui -D raw/vesten-ios-swiftui
+          fi
+          if [ -n "$DESKTOP_RUN" ]; then
+            rm -rf raw/vesten-desktop-windows raw/vesten-desktop-macos raw/vesten-desktop-linux
+            gh run download "$DESKTOP_RUN" -R "$GITHUB_REPOSITORY" -D raw
+          fi
+          find raw -type f -exec cp -f {} out/ \;
+          cd out
+          rm -f SHA256SUMS.txt
+          VER="${TAG#native-v}"
+          for f in \
+            "Vesten_${VER}_windows-x64-setup.exe" \
+            "Vesten_${VER}_windows-x64.exe" \
+            "Vesten_${VER}_macos-universal.dmg" \
+            "Vesten_${VER}_macos-universal.zip" \
+            "Vesten_${VER}_linux-x64.deb" \
+            "Vesten_${VER}_linux-x64.tar.gz" \
+            "Vesten_${VER}_android-compose.apk" \
+            "Vesten_${VER}_ios-swiftui-sim.zip"; do
+            test -s "$f"
+          done
+          LC_ALL=C sha256sum * > SHA256SUMS.txt
+          if [ "$CLOBBER" = "true" ]; then
+            gh release upload "$TAG" * --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            cat > "$RUNNER_TEMP/notes.md" <<EOF
+          Vesten Native ${VER}
+
+          - Hardened Android and Desktop updaters with single-flight locking, atomic .part downloads, size/header checks, and active downloading states.
+          - Android auto-resume on ON_RESUME after granting Install unknown apps permission.
+          - Desktop OS keyring persistence, optional App PIN lock, and update alerts across all platforms.
+          - Checksums: \`SHA256SUMS.txt\`
+          EOF
+            gh release create "$TAG" * --repo "$GITHUB_REPOSITORY" --title "Vesten Native ${VER}" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
+          fi

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>Vesten</string>
+  <key>CFBundleExecutable</key>
+  <string>Vesten</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIdentifier</key>
+  <string>tech.vesten.desktop</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>Vesten</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.6.5</string>
+  <key>CFBundleVersion</key>
+  <string>65</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.social-networking</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>11.0</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Vesten uses the camera only when you capture photos for Embers and Moments.</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSPhotoLibraryUsageDescription</key>
+  <string>Vesten uses your photo library only when you choose photos or videos to share.</string>
+  <key>NSPrincipalClass</key>
+  <string>NSApplication</string>
+  <key>NSUserNotificationAlertStyle</key>
+  <string>alert</string>
+</dict>
+</plist>

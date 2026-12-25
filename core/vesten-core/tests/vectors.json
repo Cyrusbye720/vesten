@@ -1,0 +1,43 @@
+{
+  "salt": "MDEyMzQ1Njc4OWFiY2RlZg==",
+  "pw": "héllo-vesten-2026!",
+  "authKey": "fLYz6Bps6WJHHVW+VDyEKdDs9nxD4ga3RiXiLOmJaI8=",
+  "wrapKey": "ofVMjiHiijACOByyDMRvyC7pGaXzmoUUY1NaTyyIEE0=",
+  "ringA": {
+    "boxPublicKey": "zRKXd3xNnraV/kX+MRJPxPpToVIHYPmXERZlcXB3o30=",
+    "boxPrivateKey": "IiULQTa+9+6y8doG7kqYBpuj50XUGD/m9IqShzC8pmI=",
+    "signPublicKey": "fnGL14V4RrFbjNWZDxxjUC6ol8lZpeQHMlazLauu76s=",
+    "signPrivateKey": "UvVPlfNlyHvp+1W23HEuV3X5gXHEYuwkkacBiPLPlAl+cYvXhXhGsVuM1ZkPHGNQLqiXyVml5AcyVrMtq67vqw==",
+    "profileKey": "YolqzD01pAYgpxlJntZiZxtO5mnGsYRTHsQVs/vOuFs="
+  },
+  "ringB": {
+    "boxPublicKey": "vz+1aoCjvBbZkxVsV8qnLZldjolsZaMFJpsDpP31xXY=",
+    "boxPrivateKey": "mPXuQ6oW65waKmKWvQhkTlnb1SGYUC6aDj01zCWRA9w=",
+    "signPublicKey": "TIqZmJ5qqYZN3WbB4tipALLUFXN2z6FgCVVl9Kfcbuw=",
+    "signPrivateKey": "NqHMk7RhQSPDPweYJCWb3Gsv76VE0UPtmzOe222H/pxMipmYnmqphk3dZsHi2KkAstQVc3bPoWAJVWX0p9xu7A==",
+    "profileKey": "5vBwGfb8YOGHinrB5t+quUhaaMOvYb7MtmRFHPorw7U="
+  },
+  "sealed": "Da6UXJAtIvXP3tDOaIqG6cu1tGJoCJDfr31kLYssTnhykpIDIsvUKwHJNZkz1o9DQNRd1w3bHT+DKjSMfz4doXpqcKCzGM4KoaPWst0mxV4=",
+  "safety": [
+    "66779",
+    "60842",
+    "08582",
+    "68072",
+    "21071",
+    "52587",
+    "13406",
+    "03216",
+    "85052",
+    "26273",
+    "05167",
+    "44483"
+  ],
+  "wrappedRing": "eyJuIjoiWEQwcENraktUSXNCYjBuaTlVdVZoM1Rma0tMTmVibUkiLCJjIjoiemFENDl4NTY3THk0YndId1d4MlA3bkVrUmQ0UXNGbnpjY1M1VmtEZ0VsSis3eWNDYTdhdkkyRVhHQUZUOThvaEVPODlwQ3kzbkJGR0N2WDM3V2dwaTJBRFpLZjl0U0MrVlNPcFY0aE91b1lhT1VnT0I4YlkrU29KdFFPbDBkTFh0WThSNkZUaFpwdExRczRwcGIxeS9ZaUgyZWpUOXNCMTg4VkZFU0RKSXIvT1d1RFpRekVyQzZWaENHU3pEZC9GNUxMcmc2dGVMRmpjcDhtYkw0ME1HRWNySGhwVDBDek5yRHFmUjhFVEdlRTFIcjBTR2xCdWFFM0hkRWpmTE1WdktQb3I4b21LTnR5QzYweFI5V1h3QVhVS01DdmEwVSszN1Bka01sU0dzQzJsdzZVSCs3aG9jMGhyK3JRbERRSHV6UGVEZHlvcHRpaElvRFhDUmcvaXA1bXdUSEpIbFg3eDJDdjhDSzZ5L3V4aGlhZEZVRHBJWXVxYTZqVTM1emxCSWNWckhyZHV3UkRBRnEweW45RGFGSEp3dTVmcjdhUldGSk85MUM4Rk1mVVFZQXc5MVlWc3MvZUVzV3R2MGxrMThNM1pEMEVkZjJmSVVhdlRLamgzOTh3dkxVWFJ6YWVIWVh0MkpqWC9kYUtwMEFFaG9SNnBnMmtzUkVqVGRhZWhvanNzY1E9PSJ9",
+  "msg": {
+    "ciphertext": "R1g/6FysoQo/DERWyWELIDg2iuQLJRfFi2oikmvZ0wKISQ5v/9GsWAx8TrylrtIWRF8L9JHL+buvNrH+7g==",
+    "nonce": "dYwtRcplTX7BlIoksDG4vcgqotOe98JC"
+  },
+  "inviteSecret": "kkVhJ7b8GNiAGC5nSQCittx7OJampq8XinHLtJ0_Wbw",
+  "inviteWrapped": "eyJuIjoibzAwNnluM2NJSi81UGYwb0NMdmZWT2ZUKzYwd3NuVHkiLCJjIjoiTUZwY3pwZ01xSWg0WTV3cFhSYUlLOTdXYkwyWU9TREZMMmM0RWowZ3BoNG1mS0VGUmhZanhzN1hPZW5iK2RFeUdXeUJCTENMNzhlL3pDNlkifQ==",
+  "codeHash": "79055470e7edf5778afcb8e8fe96c8d1b16f753384be707f452a1d26ea2221ba"
+}

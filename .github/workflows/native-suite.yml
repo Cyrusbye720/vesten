@@ -1,0 +1,407 @@
+name: native-suite
+
+on:
+  workflow_dispatch:
+    inputs:
+      ios_only:
+        description: 'Build only iOS simulator app'
+        required: false
+        default: false
+        type: boolean
+      desktop_only:
+        description: 'Build only Windows, macOS, and Linux desktop apps'
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - 'native-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  core-tests:
+    if: github.event_name != 'workflow_dispatch' || (!inputs.ios_only && !inputs.desktop_only)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p vesten-core
+
+  web-checks:
+    if: github.event_name != 'workflow_dispatch' || (!inputs.ios_only && !inputs.desktop_only)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  desktop-windows:
+    if: github.event_name != 'workflow_dispatch' || !inputs.ios_only
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          if ($LASTEXITCODE -ne 0) {
+            throw "choco install nsis failed with exit code $LASTEXITCODE."
+          }
+          foreach ($dir in @("C:\Program Files (x86)\NSIS", "C:\Program Files\NSIS")) {
+            if (Test-Path "$dir\makensis.exe") {
+              Add-Content -Path $env:GITHUB_PATH -Value $dir
+              break
+            }
+          }
+      - run: cargo build --release -p vesten-desktop
+      - name: Build Windows binary and NSIS installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          if (-not (Test-Path "target/release/vesten.exe")) {
+            throw "Missing built binary target/release/vesten.exe."
+          }
+          Copy-Item -Force "target/release/vesten.exe" "dist/Vesten_0.6.5_windows-x64.exe"
+          $makensis = Get-Command makensis -ErrorAction SilentlyContinue
+          if ($makensis) {
+            $makensisPath = $makensis.Source
+          } elseif (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+            $makensisPath = "C:\Program Files (x86)\NSIS\makensis.exe"
+          } elseif (Test-Path "C:\Program Files\NSIS\makensis.exe") {
+            $makensisPath = "C:\Program Files\NSIS\makensis.exe"
+          } else {
+            throw "makensis was not found after installing NSIS."
+          }
+          $nsisVersion = & $makensisPath /VERSION
+          if ($LASTEXITCODE -ne 0) {
+            throw "makensis /VERSION failed with exit code $LASTEXITCODE."
+          }
+          Write-Output "Using NSIS $nsisVersion ($makensisPath)"
+          & $makensisPath "apps/desktop/windows/installer.nsi"
+          if ($LASTEXITCODE -ne 0) {
+            throw "makensis failed with exit code $LASTEXITCODE."
+          }
+          $setupSource = "apps/desktop/windows/Vesten_0.6.5_windows-x64-setup.exe"
+          if (-not (Test-Path $setupSource)) {
+            throw "Expected NSIS setup executable missing at $setupSource."
+          }
+          Move-Item -Force $setupSource "dist/Vesten_0.6.5_windows-x64-setup.exe"
+          if (-not (Test-Path "dist/Vesten_0.6.5_windows-x64-setup.exe")) {
+            throw "Missing dist/Vesten_0.6.5_windows-x64-setup.exe."
+          }
+          if (-not (Test-Path "dist/Vesten_0.6.5_windows-x64.exe")) {
+            throw "Missing dist/Vesten_0.6.5_windows-x64.exe."
+          }
+          Get-ChildItem dist | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vesten-desktop-windows
+          path: dist/*
+          if-no-files-found: error
+
+  desktop-macos:
+    if: github.event_name != 'workflow_dispatch' || !inputs.ios_only
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p vesten-desktop --target aarch64-apple-darwin
+      - run: cargo build --release -p vesten-desktop --target x86_64-apple-darwin
+      - name: Bundle universal macOS app, DMG, and ZIP
+        run: |
+          set -euo pipefail
+          rm -rf dist Vesten.app dmg-stage
+          mkdir -p dist Vesten.app/Contents/MacOS Vesten.app/Contents/Resources
+          cp apps/desktop/macos/Info.plist Vesten.app/Contents/Info.plist
+          plutil -lint Vesten.app/Contents/Info.plist
+          if [ -s apps/desktop/assets/AppIcon.icns ]; then
+            cp apps/desktop/assets/AppIcon.icns Vesten.app/Contents/Resources/AppIcon.icns
+          else
+            ICONSET="$RUNNER_TEMP/AppIcon.iconset"
+            SRC_ICON="apps/desktop/assets/icon.png"
+            test -f "$SRC_ICON"
+            rm -rf "$ICONSET"
+            mkdir -p "$ICONSET"
+            sips -s format png -z 16 16 "$SRC_ICON" --out "$ICONSET/icon_16x16.png" >/dev/null
+            sips -s format png -z 32 32 "$SRC_ICON" --out "$ICONSET/icon_16x16@2x.png" >/dev/null
+            sips -s format png -z 32 32 "$SRC_ICON" --out "$ICONSET/icon_32x32.png" >/dev/null
+            sips -s format png -z 64 64 "$SRC_ICON" --out "$ICONSET/icon_32x32@2x.png" >/dev/null
+            sips -s format png -z 128 128 "$SRC_ICON" --out "$ICONSET/icon_128x128.png" >/dev/null
+            sips -s format png -z 256 256 "$SRC_ICON" --out "$ICONSET/icon_128x128@2x.png" >/dev/null
+            sips -s format png -z 256 256 "$SRC_ICON" --out "$ICONSET/icon_256x256.png" >/dev/null
+            sips -s format png -z 512 512 "$SRC_ICON" --out "$ICONSET/icon_256x256@2x.png" >/dev/null
+            sips -s format png -z 512 512 "$SRC_ICON" --out "$ICONSET/icon_512x512.png" >/dev/null
+            sips -s format png -z 1024 1024 "$SRC_ICON" --out "$ICONSET/icon_512x512@2x.png" >/dev/null
+            iconutil -c icns "$ICONSET" -o Vesten.app/Contents/Resources/AppIcon.icns
+            rm -rf "$ICONSET"
+          fi
+          test -s Vesten.app/Contents/Resources/AppIcon.icns
+          lipo -create -output Vesten.app/Contents/MacOS/Vesten target/aarch64-apple-darwin/release/vesten target/x86_64-apple-darwin/release/vesten
+          chmod 755 Vesten.app/Contents/MacOS/Vesten
+          lipo -info Vesten.app/Contents/MacOS/Vesten
+          codesign --force --deep --sign - Vesten.app
+          ditto -c -k --sequesterRsrc --keepParent Vesten.app dist/Vesten_0.6.5_macos-universal.zip
+          mkdir -p dmg-stage
+          ditto Vesten.app dmg-stage/Vesten.app
+          ln -s /Applications dmg-stage/Applications
+          hdiutil create -volname Vesten -srcfolder dmg-stage -ov -format UDZO dist/Vesten_0.6.5_macos-universal.dmg
+          rm -rf dmg-stage
+          test -s dist/Vesten_0.6.5_macos-universal.dmg
+          test -s dist/Vesten_0.6.5_macos-universal.zip
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vesten-desktop-macos
+          path: dist/*
+          if-no-files-found: error
+
+  desktop-linux:
+    if: github.event_name != 'workflow_dispatch' || !inputs.ios_only
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libwayland-dev libdbus-1-dev libfontconfig1-dev libfreetype6-dev libvulkan-dev libgtk-3-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p vesten-desktop
+      - name: Build Linux deb package and tarball
+        run: |
+          set -euo pipefail
+          DEB_ROOT="dist/deb"
+          TAR_ROOT="dist/pkg"
+          rm -rf dist
+          mkdir -p "$DEB_ROOT/DEBIAN" "$TAR_ROOT"
+          install -D -m 0755 target/release/vesten "$DEB_ROOT/usr/bin/vesten"
+          install -D -m 0644 apps/desktop/linux/vesten.desktop "$DEB_ROOT/usr/share/applications/vesten.desktop"
+          install -D -m 0644 apps/desktop/assets/icon-256.png "$DEB_ROOT/usr/share/icons/hicolor/256x256/apps/vesten.png"
+          INSTALLED_KB=$(du -sk "$DEB_ROOT/usr" | cut -f1)
+          cat > "$DEB_ROOT/DEBIAN/control" <<EOF
+          Package: vesten
+          Version: 0.6.5
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Installed-Size: ${INSTALLED_KB}
+          Maintainer: Cyrusbye720 <byecyrus@gmail.com>
+          Homepage: https://github.com/Cyrusbye720/vesten
+          Depends: libc6, libdbus-1-3, libfontconfig1, libfreetype6, libgcc-s1, libgtk-3-0 | libgtk-3-0t64, libvulkan1, libx11-6, libxcb1, libxkbcommon0
+          Description: Private end-to-end encrypted messenger
+           Vesten offers encrypted messaging, Moments, Embers, Crews, and Plans
+           for real friends.
+          EOF
+          chmod 0755 "$DEB_ROOT/DEBIAN"
+          chmod 0644 "$DEB_ROOT/DEBIAN/control"
+          dpkg-deb --build --root-owner-group "$DEB_ROOT" dist/Vesten_0.6.5_linux-x64.deb
+          dpkg-deb --info dist/Vesten_0.6.5_linux-x64.deb
+          dpkg-deb --contents dist/Vesten_0.6.5_linux-x64.deb
+          install -m 0755 target/release/vesten "$TAR_ROOT/vesten"
+          install -m 0644 apps/desktop/assets/icon-256.png "$TAR_ROOT/vesten.png"
+          install -m 0644 apps/desktop/linux/vesten.desktop "$TAR_ROOT/vesten.desktop"
+          install -m 0755 apps/desktop/linux/install.sh "$TAR_ROOT/install.sh"
+          tar -czf dist/Vesten_0.6.5_linux-x64.tar.gz -C "$TAR_ROOT" vesten vesten.png vesten.desktop install.sh
+          tar -tzf dist/Vesten_0.6.5_linux-x64.tar.gz
+          rm -rf "$DEB_ROOT" "$TAR_ROOT"
+          test -s dist/Vesten_0.6.5_linux-x64.deb
+          test -s dist/Vesten_0.6.5_linux-x64.tar.gz
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vesten-desktop-linux
+          path: dist/*
+          if-no-files-found: error
+
+  android-compose:
+    if: github.event_name != 'workflow_dispatch' || (!inputs.ios_only && !inputs.desktop_only)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      NDK_VERSION: 29.0.13846066
+      ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/29.0.13846066
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Android SDK and cargo-ndk
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;${NDK_VERSION}"
+          cargo install cargo-ndk --locked
+      - name: Build Rust core and Kotlin UniFFI bindings
+        run: |
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o apps/android/app/src/main/jniLibs build --release -p vesten-core --features ffi
+          cargo run -p vesten-core --features ffi --bin uniffi-bindgen -- generate --library target/aarch64-linux-android/release/libvesten_core.so --language kotlin --out-dir apps/android/app/src/main/java
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+      - name: Build Android Compose APK
+        env:
+          HAS_ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          cd apps/android
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+          fi
+          gradle assembleRelease
+          mkdir -p ../../dist
+          UNSIGNED=$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)
+          test -n "$UNSIGNED"
+          if [ "$HAS_ANDROID_KEYSTORE" = "true" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/vesten.jks"
+            BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+            "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED" "$RUNNER_TEMP/vesten-aligned.apk"
+            "$BUILD_TOOLS/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/vesten.jks" --ks-key-alias "$ANDROID_KEY_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD --out "../../dist/Vesten_0.6.5_android-compose.apk" "$RUNNER_TEMP/vesten-aligned.apk"
+          else
+            cp "$UNSIGNED" "../../dist/Vesten_0.6.5_android-compose.apk"
+          fi
+          test -s "../../dist/Vesten_0.6.5_android-compose.apk"
+          ls -lh ../../dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vesten-android-compose
+          path: dist/*
+          if-no-files-found: error
+
+  ios-swiftui:
+    if: github.event_name != 'workflow_dispatch' || !inputs.desktop_only
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build Rust core and Swift UniFFI bindings
+        run: |
+          cargo build --release -p vesten-core --features ffi --target aarch64-apple-ios
+          cargo build --release -p vesten-core --features ffi --target aarch64-apple-ios-sim
+          mkdir -p apps/ios/Vendor
+          cp target/aarch64-apple-ios-sim/release/libvesten_core.a apps/ios/Vendor/
+          cargo run -p vesten-core --features ffi --bin uniffi-bindgen -- generate --library target/aarch64-apple-ios-sim/release/libvesten_core.a --language swift --out-dir apps/ios/Vendor
+          mv apps/ios/Vendor/*.swift apps/ios/Vesten/
+          cat apps/ios/Vendor/*.modulemap > apps/ios/Vendor/module.modulemap 2>/dev/null || true
+          rm -f apps/ios/Vendor/vesten_coreFFI.modulemap
+      - name: Generate Xcode project and build simulator app
+        run: |
+          set -euo pipefail
+          cd apps/ios
+          xcodegen generate
+          LOG_FILE="$RUNNER_TEMP/xcodebuild.log"
+          set +e
+          xcodebuild -project Vesten.xcodeproj -scheme Vesten -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64 ONLY_ACTIVE_ARCH=YES -configuration Debug CODE_SIGNING_ALLOWED=NO build > "$LOG_FILE" 2>&1
+          STATUS=$?
+          set -e
+          if [ "$STATUS" -ne 0 ]; then
+            grep -E "error:|fatal error:|Undefined symbols|BUILD FAILED" "$LOG_FILE" | head -n 120 || true
+            tail -n 60 "$LOG_FILE"
+            exit "$STATUS"
+          fi
+          tail -n 30 "$LOG_FILE"
+      - name: Upload iOS simulator artifact
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          SIM_APP=$(find ~/Library/Developer/Xcode/DerivedData -type d -name 'Vesten.app' | head -n 1)
+          test -d "$SIM_APP"
+          test -e "$SIM_APP/Vesten"
+          ditto -c -k --sequesterRsrc --keepParent "$SIM_APP" dist/Vesten_0.6.5_ios-swiftui-sim.zip
+          test -s dist/Vesten_0.6.5_ios-swiftui-sim.zip
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vesten-ios-swiftui
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/native-v')
+    needs: [core-tests, web-checks, desktop-windows, desktop-macos, desktop-linux, android-compose, ios-swiftui]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Flatten artifacts and generate SHA256 checksums
+        run: |
+          set -euo pipefail
+          rm -rf release-files
+          mkdir -p release-files
+          find artifacts -type f -exec cp {} release-files/ \;
+          cd release-files
+          rm -f SHA256SUMS.txt
+          for f in \
+            Vesten_0.6.5_windows-x64-setup.exe \
+            Vesten_0.6.5_windows-x64.exe \
+            Vesten_0.6.5_macos-universal.dmg \
+            Vesten_0.6.5_macos-universal.zip \
+            Vesten_0.6.5_linux-x64.deb \
+            Vesten_0.6.5_linux-x64.tar.gz \
+            Vesten_0.6.5_android-compose.apk \
+            Vesten_0.6.5_ios-swiftui-sim.zip; do
+            test -s "$f"
+          done
+          LC_ALL=C sha256sum * > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > "$RUNNER_TEMP/release-notes.md" <<'EOF'
+          Vesten Native 0.6.5
+
+          Native builds for Windows, macOS universal, Linux, Android (Kotlin and Jetpack Compose), and iOS (Swift and SwiftUI) sharing the vesten-core E2EE library.
+
+          ## Downloads
+
+          - Windows: `Vesten_0.6.5_windows-x64-setup.exe` (NSIS installer) and `Vesten_0.6.5_windows-x64.exe` (portable)
+          - macOS universal (arm64 and x86_64): `Vesten_0.6.5_macos-universal.dmg` and `Vesten_0.6.5_macos-universal.zip`
+          - Linux x64: `Vesten_0.6.5_linux-x64.deb` and `Vesten_0.6.5_linux-x64.tar.gz` (includes `install.sh`, `vesten.desktop`, and `vesten.png`)
+          - Android: `Vesten_0.6.5_android-compose.apk`
+          - iOS simulator: `Vesten_0.6.5_ios-swiftui-sim.zip`
+          - Checksums: `SHA256SUMS.txt`
+
+          macOS builds are ad-hoc signed and not notarized. Linux tarballs install locally with `./install.sh`.
+
+          Vesten is open source under `AGPL-3.0-only`.
+          EOF
+          gh release create "${GITHUB_REF_NAME}" release-files/* --repo "${GITHUB_REPOSITORY}" --title "Vesten Native ${GITHUB_REF_NAME#native-}" --notes-file "$RUNNER_TEMP/release-notes.md" --verify-tag

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Vesten
+GenericName=Encrypted Messenger
+Comment=Private end-to-end encrypted messaging, Moments, Embers, Crews, and Plans
+Exec=vesten
+Icon=vesten
+Terminal=false
+Categories=Network;Chat;InstantMessaging;
+StartupWMClass=vesten

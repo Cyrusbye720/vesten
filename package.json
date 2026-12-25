@@ -1,0 +1,22 @@
+{
+  "name": "hearth",
+  "version": "0.6.5",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "description": "Vesten: a private, end-to-end encrypted social space for friends.",
+  "workspaces": [
+    "web",
+    "server"
+  ],
+  "scripts": {
+    "dev:server": "npm run dev --workspace server",
+    "dev:web": "npm run dev --workspace web",
+    "build": "npm run build --workspace web && npm run build --workspace server",
+    "start": "npm run start --workspace server",
+    "typecheck": "npm run typecheck --workspace server && npm run typecheck --workspace web",
+    "test": "npm run test --workspace server && npm run test --workspace web"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
