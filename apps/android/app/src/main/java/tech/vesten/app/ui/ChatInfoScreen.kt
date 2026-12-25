@@ -38,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -83,6 +84,8 @@ fun ChatInfoScreen(
     onBlock: (String) -> Unit,
     onReport: (String, String, String) -> Unit,
     onUpdateChatTheme: (String, ChatThemeSpec?) -> Unit,
+    onUpdateDisappearTimer: (String, Int) -> Unit = { _, _ -> },
+    onUpdateChatPrivacy: (String, Boolean?, Boolean?) -> Unit = { _, _, _ -> },
 ) {
     val conv = state.conversations.firstOrNull { it.id == conversationId }
     val otherId = conv?.otherUserId
@@ -358,6 +361,51 @@ fun ChatInfoScreen(
                                     label = { Text(label, fontSize = 11.sp) },
                                 )
                             }
+                        }
+                    }
+                }
+            }
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text("Privacy & disappearing messages", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(0 to "Off", 86400 to "24h", 604800 to "7d").forEach { (secs, label) ->
+                                FilterChip(
+                                    selected = (conv?.disappearSeconds ?: 0) == secs,
+                                    onClick = { onUpdateDisappearTimer(conversationId, secs) },
+                                    label = { Text(label, fontSize = 12.sp) },
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Send read receipts", fontSize = 13.sp)
+                            Switch(
+                                checked = conv?.myReadReceiptsEnabled ?: true,
+                                onCheckedChange = { onUpdateChatPrivacy(conversationId, it, null) },
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Show typing indicator", fontSize = 13.sp)
+                            Switch(
+                                checked = conv?.myTypingVisible ?: true,
+                                onCheckedChange = { onUpdateChatPrivacy(conversationId, null, it) },
+                            )
                         }
                     }
                 }

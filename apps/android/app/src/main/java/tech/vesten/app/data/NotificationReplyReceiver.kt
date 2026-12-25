@@ -7,9 +7,9 @@ import androidx.core.app.RemoteInput
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import uniffi.vesten_core.encryptTextMessage
-import uniffi.vesten_core.generateId
-import uniffi.vesten_core.unwrapKeyFor
+import uniffi.vesten_core.vestenEncryptMessage
+import uniffi.vesten_core.vestenNewId
+import uniffi.vesten_core.vestenUnwrapKeyFor
 
 class NotificationReplyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -32,9 +32,9 @@ class NotificationReplyReceiver : BroadcastReceiver() {
                 api.token = token
                 val convs = api.conversations()
                 val conv = convs.firstOrNull { it.id == conversationId } ?: return@launch
-                val convKey = unwrapKeyFor(conv.wrappedKey, ring.boxPublicKey, ring.boxPrivateKey)
-                val env = encryptTextMessage(convKey, replyText)
-                api.sendMessage(conversationId, generateId(), env.ciphertext, env.nonce, null)
+                val convKey = vestenUnwrapKeyFor(conv.wrappedKey, ring.boxPublicKey, ring.boxPrivateKey)
+                val env = vestenEncryptMessage(convKey, replyText)
+                api.sendMessage(conversationId, vestenNewId(), env.ciphertext, env.nonce, null)
                 NotificationHelper.cancelConversation(context, conversationId)
             } catch (_: Exception) {
             } finally {

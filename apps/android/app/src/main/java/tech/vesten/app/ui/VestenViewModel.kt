@@ -80,6 +80,7 @@ import uniffi.vesten_core.vestenEncryptPlan
 import uniffi.vesten_core.vestenEncryptProfile
 import uniffi.vesten_core.vestenEncryptReaction
 import uniffi.vesten_core.vestenEncryptRsvp
+import uniffi.vesten_core.vestenEncryptText
 import uniffi.vesten_core.vestenEncryptWarm
 import uniffi.vesten_core.vestenGenerateRecoveryKit
 import uniffi.vesten_core.vestenHashRecoveryCode
@@ -152,6 +153,7 @@ data class UiState(
     val avatarCache: Map<String, ByteArray> = emptyMap(),
     val unreadNotifications: Int = 0,
     val unreadChats: Int = 0,
+    val savedAccounts: List<SavedAccountDto> = emptyList(),
     val connected: Boolean = false,
     val handleAvailable: Boolean? = null,
     val handleReason: String? = null,
@@ -347,6 +349,94 @@ class VestenViewModel : ViewModel() {
             runCatching { api.reportUser(targetUserId, reason, details) }
                 .onSuccess { _state.value = _state.value.copy(banner = "Report submitted.") }
                 .onFailure { _state.value = _state.value.copy(error = it.message ?: "Could not submit report.") }
+        }
+    }
+
+    fun updateDisappearTimer(conversationId: String, seconds: Int) {
+        viewModelScope.launch {
+            runCatching { api.updateConversationSettings(conversationId, seconds) }
+                .onSuccess {
+                    _state.value = _state.value.copy(
+                        conversations = _state.value.conversations.map {
+                            if (it.id == conversationId) it.copy(disappearSeconds = seconds) else it
+                        },
+                        banner = if (seconds == 0) "Disappearing messages turned off." else "Disappearing timer updated.",
+                    )
+                }
+                .onFailure { _state.value = _state.value.copy(error = it.message ?: "Could not update timer.") }
+        }
+    }
+
+    fun updateChatPrivacy(
+        conversationId: String,
+        readReceiptsEnabled: Boolean? = null,
+        typingVisible: Boolean? = null,
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                api.updateConversationPrivacy(conversationId, readReceiptsEnabled, typingVisible)
+            }.onSuccess {
+                _state.value = _state.value.copy(
+                    conversations = _state.value.conversations.map {
+                        if (it.id == conversationId) {
+                            it.copy(
+                                myReadReceiptsEnabled = readReceiptsEnabled ?: it.myReadReceiptsEnabled,
+                                myTypingVisible = typingVisible ?: it.myTypingVisible,
+                            )
+                        } else it
+                    },
+                )
+            }
+        }
+    }
+
+    fun pinMessage(conversationId: String, messageId: String?) {
+        viewModelScope.launch {
+            runCatching { api.pinMessage(conversationId, messageId) }
+                .onSuccess {
+                    _state.value = _state.value.copy(
+                        conversations = _state.value.conversations.map {
+                            if (it.id == conversationId) it.copy(pinnedMessageId = messageId) else it
+                        },
+                        banner = if (messageId != null) "Message pinned." else "Message unpinned.",
+                    )
+                }
+        }
+    }
+
+    fun sendStickerMessage(conversationId: String, pngBytes: ByteArray, label: String) {
+        val conv = _state.value.conversations.firstOrNull { it.id == conversationId } ?: return
+        viewModelScope.launch {
+            runCatching {
+                val enc = vestenEncryptBlob(conv.keyB64, pngBytes)
+                val mediaId = api.uploadMedia(enc, conversationId)
+                val msgId = vestenNewId()
+                val env = vestenEncryptMediaMessage(conv.keyB64, "", mediaId, label, "image/png", "sticker", pngBytes.size.toLong())
+                api.sendMessage(conversationId, msgId, env.ciphertext, env.nonce, null)
+                refreshActiveConversation(conversationId)
+            }.onFailure {
+                _state.value = _state.value.copy(error = it.message ?: "Could not send sticker.")
+            }
+        }
+    }
+
+    fun approveQrCode(code: String) {
+        val currentRing = ring ?: return
+        viewModelScope.launch {
+            runCatching {
+                val lookup = api.lookupQr(code)
+                val tempKey = vestenNewConversationKey()
+                val ringJson = "{\"boxPublicKey\":\"${currentRing.boxPublicKey}\",\"boxPrivateKey\":\"${currentRing.boxPrivateKey}\",\"signPublicKey\":\"${currentRing.signPublicKey}\",\"signPrivateKey\":\"${currentRing.signPrivateKey}\",\"profileKey\":\"${currentRing.profileKey}\"}"
+                val enc = vestenEncryptText(tempKey, ringJson)
+                val wrappedKey = vestenWrapKeyFor(tempKey, lookup.pubBox)
+                val sealed = "{\"k\":\"$wrappedKey\",\"n\":\"${enc.nonce}\",\"c\":\"${enc.ciphertext}\"}"
+                api.approveQr(lookup.requestId, sealed)
+                lookup.deviceLabel
+            }.onSuccess { label ->
+                _state.value = _state.value.copy(banner = "Linked $label.")
+            }.onFailure {
+                _state.value = _state.value.copy(error = it.message ?: "Could not link device.")
+            }
         }
     }
 
@@ -586,6 +676,11 @@ class VestenViewModel : ViewModel() {
                         otherUserId = other?.id,
                         otherLastSeenAt = other?.lastSeenAt,
                         peerLastReadAt = computePeerLastReadAt(memberViews, me.id),
+                        disappearSeconds = c.disappearSeconds,
+                        pinnedMessageId = c.pinnedMessageId,
+                        myReadReceiptsEnabled = c.myReadReceiptsEnabled,
+                        myTypingVisible = c.myTypingVisible,
+                        myWallpaperMediaId = c.myWallpaperMediaId,
                         members = memberViews,
                     )
                 }
@@ -625,6 +720,11 @@ class VestenViewModel : ViewModel() {
                     plans = planViews, notifications = notifs, unreadNotifications = unreadNotifs,
                     unreadChats = convViews.sumOf { it.unread },
                 )
+                val ctx = appContext
+                if (ctx != null) {
+                    store?.cachedUnreadCount = convViews.sumOf { it.unread }
+                    VestenWidgetProvider.updateAll(ctx)
+                }
                 persistChatCache(me.id, convViews)
                 me.avatarMediaId?.let { mid -> fetchMediaBlob(mid, currentRing.profileKey, isAvatar = true, ownerId = me.id) }
                 friendViews.forEach { f ->

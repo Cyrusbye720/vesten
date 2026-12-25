@@ -398,6 +398,11 @@ data class ConversationView(
     val otherUserId: String?,
     val otherLastSeenAt: String? = null,
     val peerLastReadAt: String? = null,
+    val disappearSeconds: Int = 0,
+    val pinnedMessageId: String? = null,
+    val myReadReceiptsEnabled: Boolean = true,
+    val myTypingVisible: Boolean = true,
+    val myWallpaperMediaId: String? = null,
     val members: List<ConversationMemberView>,
 )
 

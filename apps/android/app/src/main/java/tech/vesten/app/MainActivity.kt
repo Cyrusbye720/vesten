@@ -515,6 +515,8 @@ private fun VestenRoot(
                     onBlock = vm::blockUser,
                     onReport = vm::reportUser,
                     onUpdateChatTheme = vm::updateChatTheme,
+                    onUpdateDisappearTimer = vm::updateDisappearTimer,
+                    onUpdateChatPrivacy = vm::updateChatPrivacy,
                 )
             }
             composable("crew/{cid}", arguments = listOf(navArgument("cid") { type = NavType.StringType })) { back ->
