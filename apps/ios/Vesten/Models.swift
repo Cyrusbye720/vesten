@@ -331,6 +331,11 @@ struct ConversationView: Identifiable, Hashable, Codable {
     var online: Bool
     var lastSeenAt: String?
     let otherUserId: String?
+    var disappearSeconds: Int = 0
+    var pinnedMessageId: String?
+    var myReadReceiptsEnabled: Bool = true
+    var myTypingVisible: Bool = true
+    var myWallpaperMediaId: String?
     var members: [ConversationMemberView]
 
     var peerMember: ConversationMemberView? {

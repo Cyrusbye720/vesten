@@ -216,6 +216,39 @@ struct ChatInfoView: View {
                     .padding(14)
                     .background(Color(vestenHex: active.surface), in: RoundedRectangle(cornerRadius: 16))
                     .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color(vestenHex: active.border), lineWidth: 1))
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Privacy & disappearing messages")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color(vestenHex: active.ink))
+                        HStack(spacing: 8) {
+                            ForEach([(0, "Off"), (86400, "24h"), (604800, "7d")], id: \.0) { secs, label in
+                                Button(label) {
+                                    Task { await vm.updateDisappearTimer(conversationId: conversation.id, seconds: secs) }
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(conversation.disappearSeconds == secs ? .white : Color(vestenHex: active.ink))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(conversation.disappearSeconds == secs ? Color(vestenHex: active.accent) : Color(vestenHex: active.elevated), in: Capsule())
+                            }
+                        }
+                        Toggle("Send read receipts", isOn: Binding(
+                            get: { conversation.myReadReceiptsEnabled },
+                            set: { val in Task { await vm.updateChatPrivacy(conversationId: conversation.id, readReceiptsEnabled: val) } }
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(Color(vestenHex: active.ink))
+                        Toggle("Show typing indicator", isOn: Binding(
+                            get: { conversation.myTypingVisible },
+                            set: { val in Task { await vm.updateChatPrivacy(conversationId: conversation.id, typingVisible: val) } }
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(Color(vestenHex: active.ink))
+                    }
+                    .padding(14)
+                    .background(Color(vestenHex: active.surface), in: RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color(vestenHex: active.border), lineWidth: 1))
                 }
                 .padding(16)
             }

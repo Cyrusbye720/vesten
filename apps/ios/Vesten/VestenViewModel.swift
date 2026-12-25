@@ -7,6 +7,7 @@ final class VestenViewModel: ObservableObject {
     @Published var signedIn = false
     @Published var busy = false
     @Published var errorMessage: String?
+    @Published var banner: String?
     @Published var userId = ""
     @Published var handle = ""
     @Published var displayName = ""
@@ -343,6 +344,11 @@ final class VestenViewModel: ObservableObject {
                     online: other?.online ?? false,
                     lastSeenAt: other?.lastSeenAt ?? other.flatMap { friendMap[$0.id]?.lastSeenAt },
                     otherUserId: other?.id,
+                    disappearSeconds: c.disappearSeconds ?? 0,
+                    pinnedMessageId: c.pinnedMessageId,
+                    myReadReceiptsEnabled: c.myReadReceiptsEnabled ?? true,
+                    myTypingVisible: c.myTypingVisible ?? true,
+                    myWallpaperMediaId: c.myWallpaperMediaId,
                     members: memberViews
                 )
                 convViews.append(view); convMap[c.id] = view
@@ -1042,7 +1048,65 @@ final class VestenViewModel: ObservableObject {
             try await api.reportUser(targetUserId: targetUserId, reason: reason, details: details)
             banner = "Report submitted."
         } catch {
-            self.error = error.localizedDescription
+            self.errorMessage = error.localizedDescription
+        }
+    }
+    func updateDisappearTimer(conversationId: String, seconds: Int) async {
+        do {
+            try await api.updateConversationSettings(conversationId: conversationId, disappearSeconds: seconds)
+            if let idx = conversations.firstIndex(where: { $0.id == conversationId }) {
+                conversations[idx].disappearSeconds = seconds
+            }
+            banner = seconds == 0 ? "Disappearing messages turned off." : "Disappearing timer updated."
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+    func updateChatPrivacy(conversationId: String, readReceiptsEnabled: Bool? = nil, typingVisible: Bool? = nil) async {
+        do {
+            try await api.updateConversationPrivacy(conversationId: conversationId, readReceiptsEnabled: readReceiptsEnabled, typingVisible: typingVisible)
+            if let idx = conversations.firstIndex(where: { $0.id == conversationId }) {
+                if let rr = readReceiptsEnabled { conversations[idx].myReadReceiptsEnabled = rr }
+                if let tv = typingVisible { conversations[idx].myTypingVisible = tv }
+            }
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+    func pinMessage(conversationId: String, messageId: String?) async {
+        do {
+            try await api.pinMessage(conversationId: conversationId, messageId: messageId)
+            if let idx = conversations.firstIndex(where: { $0.id == conversationId }) {
+                conversations[idx].pinnedMessageId = messageId
+            }
+            banner = messageId == nil ? "Message unpinned." : "Message pinned."
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+    func approveQrCode(_ code: String) async {
+        guard let currentRing = ring else { return }
+        do {
+            let lookup = try await api.lookupQr(code: code)
+            let tempKey = vestenNewConversationKey()
+            let dict: [String: String] = [
+                "boxPublicKey": currentRing.boxPublicKey,
+                "boxPrivateKey": currentRing.boxPrivateKey,
+                "signPublicKey": currentRing.signPublicKey,
+                "signPrivateKey": currentRing.signPrivateKey,
+                "profileKey": currentRing.profileKey,
+            ]
+            let rawData = try JSONSerialization.data(withJSONObject: dict)
+            let rawJson = String(data: rawData, encoding: .utf8) ?? "{}"
+            let enc = try vestenEncryptText(keyB64: tempKey, plaintext: rawJson)
+            let wrapped = try vestenWrapKeyFor(secretB64: tempKey, recipientPubB64: lookup.pubBox)
+            let sealedObj: [String: String] = ["k": wrapped, "n": enc.nonce, "c": enc.ciphertext]
+            let sealedData = try JSONSerialization.data(withJSONObject: sealedObj)
+            let sealed = String(data: sealedData, encoding: .utf8) ?? ""
+            try await api.approveQr(requestId: lookup.requestId, sealedKeyring: sealed)
+            banner = "Linked \(lookup.deviceLabel)."
+        } catch {
+            self.errorMessage = error.localizedDescription
         }
     }
     func setAppPin(_ pin: String) {
