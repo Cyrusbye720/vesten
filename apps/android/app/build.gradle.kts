@@ -17,8 +17,8 @@ android {
         applicationId = "tech.vesten.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 65
-        versionName = "0.6.5"
+        versionCode = 66
+        versionName = "0.7.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

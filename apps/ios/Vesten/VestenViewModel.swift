@@ -248,6 +248,7 @@ final class VestenViewModel: ObservableObject {
         } else {
             ChatCacheStore.clearAll()
         }
+        MediaCacheStore.clear()
         ["token", "keyring", "user_id", "handle"].forEach { KeychainStore.delete(key: $0) }
         signedIn = false
     }
@@ -455,8 +456,14 @@ final class VestenViewModel: ObservableObject {
     func fetchMedia(id: String, keyB64: String, isAvatar: Bool, ownerId: String) async {
         if isAvatar && avatarCache[ownerId] != nil { return }
         if !isAvatar && mediaCache[id] != nil { return }
+        if let cached = MediaCacheStore.read(id),
+           let plain = try? vestenDecryptBlob(keyB64: keyB64, combined: cached) {
+            if isAvatar { avatarCache[ownerId] = plain } else { mediaCache[id] = plain }
+            return
+        }
         if let enc = try? await api.downloadMedia(mediaId: id),
            let plain = try? vestenDecryptBlob(keyB64: keyB64, combined: enc) {
+            MediaCacheStore.write(id, data: enc)
             if isAvatar { avatarCache[ownerId] = plain } else { mediaCache[id] = plain }
         }
     }
@@ -1163,7 +1170,7 @@ final class VestenViewModel: ObservableObject {
     }
 
     func checkForUpdates() async {
-        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.6.5") {
+        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.7.0") {
             updateAvailable = info
             let key = "vesten_last_notified_update"
             if UserDefaults.standard.string(forKey: key) != ver {
