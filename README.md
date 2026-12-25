@@ -15,7 +15,7 @@ Live instance: [vesten.tech](https://vesten.tech)
 - **Plans**, create a Plan inside any conversation, edit it later, RSVP Going / Maybe / Can't make it, see who is coming, and export a `.ics` calendar file. Plan details and RSVPs are encrypted with the conversation key.
 - **Notifications**, in-app notification rows, realtime WebSocket delivery, browser notifications, optional Web Push (VAPID) with Android/iOS permission prompts, and OS notifications in the native apps while they are open.
 - **Settings and security**, profile, handle changes, discoverability, presence, typing indicators, light/dark/system theme, active session list with revocation, security event log, encrypted account export with step-up confirmation, and account deletion with handle confirmation.
-- **Installable PWA and native apps**, installable in the browser with an offline shell and update prompts, plus native Windows, macOS, Linux, Android, and iOS builds from `src-tauri/`.
+- **Installable PWA and native apps**, installable in the browser with an offline shell and update prompts, plus native Windows, macOS, Linux (`apps/desktop/` Rust + iced), Android (`apps/android/` Kotlin + Jetpack Compose), and iOS (`apps/ios/` Swift + SwiftUI) apps sharing `core/vesten-core/`.
 - **In-app legal pages**, Privacy Policy, Terms of Use, Community Guidelines, and Security & Encryption explain how the system works and what it cannot protect against.
 - **Updates**, the app checks `/api/updates/latest`, which reads the latest GitHub Release for this repository and compares versions. No third-party update service or DemonZ API is used.
 
@@ -39,8 +39,8 @@ The server is a single Hono process that serves the API, WebSocket upgrades, and
 
 1. The browser asks `GET /api/auth/prelogin?handle=` for the account's KDF salt. Unknown handles receive a deterministic fake salt so the endpoint does not reveal whether an account exists.
 2. The browser derives `authKey` and `wrapKey` from the password with Argon2id. `wrapKey` never leaves the device and unwraps the key backup stored by the server.
-3. `authKey` is verified against the server's Argon2id hash. The session token is stored in an `HttpOnly`, `SameSite=Lax`, `Secure` cookie (`__Host-hearth_session` in production).
-4. Mutating API requests must include `X-Hearth-Client: web` and an `Origin` matching the configured app origin. Sensitive actions such as encrypted export and password rotation require a recent password confirmation (step-up).
+3. `authKey` is verified against the server's Argon2id hash. The session token is stored in an `HttpOnly`, `SameSite=Lax`, `Secure` cookie.
+4. Mutating API requests must include `X-Vesten-Client: web` (or `X-Vesten-Client: native` for native apps) and an `Origin` matching the configured app origin. Sensitive actions such as encrypted export and password rotation require a recent password confirmation (step-up).
 5. WebSocket connections use a short-lived, single-use ticket from `POST /api/ws/ticket`.
 
 ### Encryption model
@@ -101,7 +101,7 @@ Create a database and a `.env` file or export environment variables (see below).
 PORT=8787
 HOST=127.0.0.1
 NODE_ENV=development
-DATABASE_URL=postgres://hearth@127.0.0.1:5432/hearth
+DATABASE_URL=postgres://vesten@127.0.0.1:5432/vesten
 APP_ORIGIN=http://localhost:5173
 WEB_DIR=../web/dist
 DATA_DIR=./data
@@ -146,7 +146,7 @@ npx tauri ios build --ci --target aarch64 --no-sign
 
 The `native` GitHub Actions workflow runs type checks, tests, and the production build, then builds Windows, macOS, Linux, Android, and iOS artifacts. On version tags (`v*`) it publishes a GitHub Release with the installers, APK, unsigned device IPA, and simulator app. The Android job signs the universal APK with the `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` repository secrets. macOS builds are ad-hoc signed and not notarized, and the iOS device IPA is unsigned because no Apple Developer certificate is checked in.
 
-Native authentication sends `X-Hearth-Client: native`, receives a session token in the JSON response instead of a cookie, and sends `Authorization: Bearer <token>` on subsequent requests. The server accepts the Tauri origins (`tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`) for CORS; override them with the `NATIVE_ORIGINS` environment variable if needed.
+Native authentication sends `X-Vesten-Client: native`, receives a session token in the JSON response instead of a cookie, and sends `Authorization: Bearer <token>` on subsequent requests. Override allowed native origins with the `NATIVE_ORIGINS` environment variable if needed.
 
 ## Configuration
 
@@ -189,7 +189,7 @@ Server tests cover handle validation, base64/pageToken helpers, CSP, error redac
 The live instance runs on a GCP VM with PostgreSQL 17 and a dedicated Cloudflare Tunnel.
 
 1. Build on the VM (`npm ci && npm run build`).
-2. Write `/etc/hearth/hearth.env` with mode `600` containing the production values above.
+2. Write `/etc/vesten/vesten.env` (or your service env file) with mode `600` containing the production values above.
 3. Run the service under systemd as a non-root user on `127.0.0.1:8787`.
 4. Point the Cloudflare Tunnel ingress for `vesten.tech` at `http://localhost:8787`.
 5. Verify `https://vesten.tech/api/health` and sign in through the public origin.
@@ -207,6 +207,6 @@ A release is published as a GitHub Release with a `vX.Y.Z` tag. The running app 
 
 ## License
 
-Vesten is released under the GNU Affero General Public License v3.0 only (`AGPL-3.0-only`). See [LICENSE](LICENSE) for the full text.
+Vesten is released under the PolyForm Noncommercial License 1.0.0 (`PolyForm-Noncommercial-1.0.0`). See [LICENSE](LICENSE) for the full text.
 
-The AGPL requires anyone who runs a modified version of Vesten as a network service to make the corresponding source code available to that service's users. The copyright holder retains the right to offer separate commercial licensing terms.
+Noncommercial use, personal use, research, and auditing are permitted. Commercial use or paid hosting requires separate permission from the copyright holder.
