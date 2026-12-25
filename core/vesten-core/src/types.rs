@@ -167,6 +167,16 @@ pub struct RawConversation {
     pub wrapped_key: String,
     #[serde(rename = "lastReadAt")]
     pub last_read_at: Option<String>,
+    #[serde(rename = "disappearSeconds", default)]
+    pub disappear_seconds: u32,
+    #[serde(rename = "pinnedMessageId", default)]
+    pub pinned_message_id: Option<String>,
+    #[serde(rename = "myReadReceiptsEnabled", default = "default_true_flag")]
+    pub my_read_receipts_enabled: bool,
+    #[serde(rename = "myTypingVisible", default = "default_true_flag")]
+    pub my_typing_visible: bool,
+    #[serde(rename = "myWallpaperMediaId", default)]
+    pub my_wallpaper_media_id: Option<String>,
     pub meta: Option<CipherEnvelope>,
     pub members: Vec<ConversationMember>,
     #[serde(rename = "lastMessage")]
@@ -188,6 +198,10 @@ pub struct RawMessage {
     pub created_at: String,
     #[serde(rename = "editedAt")]
     pub edited_at: Option<String>,
+    #[serde(default)]
+    pub forwarded: bool,
+    #[serde(rename = "expiresAt", default)]
+    pub expires_at: Option<String>,
     pub deleted: bool,
     #[serde(default)]
     pub reactions: Vec<ReactionCipher>,
@@ -526,6 +540,46 @@ pub struct EmailStatus {
 pub struct HandleAvailability {
     pub available: bool,
     pub reason: Option<String>,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct StickerItem {
+    pub id: String,
+    #[serde(rename = "mediaId")]
+    pub media_id: String,
+    pub label: String,
+    pub pack: String,
+    #[serde(rename = "createdAt")]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct QrStartResponse {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub code: String,
+    #[serde(rename = "pollToken")]
+    pub poll_token: String,
+    #[serde(rename = "pubBox")]
+    pub pub_box: String,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct QrStatusResponse {
+    pub status: String,
+    pub token: Option<String>,
+    pub user: Option<SessionUser>,
+    #[serde(rename = "sealedKeyring")]
+    pub sealed_keyring: Option<String>,
 }
 
 #[cfg(test)]

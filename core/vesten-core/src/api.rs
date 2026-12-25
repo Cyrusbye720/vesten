@@ -10,8 +10,8 @@ use crate::error::{sanitize_http_message, sanitize_network_error, VestenError};
 use crate::types::{
     AuthResult, BlockedUser, CrewInviteCreated, CrewInviteItem, CrewInvitePreview, EmailStatus,
     FriendsResponse, HandleAvailability, KeyRecipient, LookupResponse, MeUser, MessagesPage,
-    MomentsPage, NotificationItem, RawConversation, RawMessage, RawPlan, SecurityEventItem,
-    SessionItem, UpdateInfo,
+    MomentsPage, NotificationItem, QrStartResponse, QrStatusResponse, RawConversation, RawMessage,
+    RawPlan, SecurityEventItem, SessionItem, StickerItem, UpdateInfo,
 };
 
 pub const DEFAULT_ORIGIN: &str = "https://vesten.tech";
@@ -1045,6 +1045,155 @@ impl ApiClient {
             .await
             .map(|b| b.to_vec())
             .map_err(|e| VestenError::Network(sanitize_network_error(&e)))
+    }
+
+    pub async fn update_conversation_settings(
+        &self,
+        conversation_id: &str,
+        disappear_seconds: u32,
+    ) -> Result<(), VestenError> {
+        self.request_ok(
+            Method::PUT,
+            &format!("/conversations/{conversation_id}/settings"),
+            Some(json!({ "disappearSeconds": disappear_seconds })),
+        )
+        .await
+    }
+
+    pub async fn pin_message(
+        &self,
+        conversation_id: &str,
+        message_id: Option<&str>,
+    ) -> Result<(), VestenError> {
+        self.request_ok(
+            Method::PUT,
+            &format!("/conversations/{conversation_id}/pin"),
+            Some(json!({ "messageId": message_id })),
+        )
+        .await
+    }
+
+    pub async fn update_conversation_privacy(
+        &self,
+        conversation_id: &str,
+        read_receipts_enabled: Option<bool>,
+        typing_visible: Option<bool>,
+        wallpaper_media_id: Option<Option<&str>>,
+    ) -> Result<(), VestenError> {
+        let mut body = serde_json::Map::new();
+        if let Some(v) = read_receipts_enabled {
+            body.insert("readReceiptsEnabled".to_string(), json!(v));
+        }
+        if let Some(v) = typing_visible {
+            body.insert("typingVisible".to_string(), json!(v));
+        }
+        if let Some(v) = wallpaper_media_id {
+            body.insert("wallpaperMediaId".to_string(), json!(v));
+        }
+        self.request_ok(
+            Method::PUT,
+            &format!("/conversations/{conversation_id}/privacy"),
+            Some(Value::Object(body)),
+        )
+        .await
+    }
+
+    pub async fn report_user(
+        &self,
+        target_user_id: &str,
+        reason: &str,
+        details: &str,
+    ) -> Result<(), VestenError> {
+        self.request_ok(
+            Method::POST,
+            "/reports",
+            Some(json!({
+                "targetUserId": target_user_id,
+                "reason": reason,
+                "details": details,
+            })),
+        )
+        .await
+    }
+
+    pub async fn list_stickers(&self) -> Result<Vec<StickerItem>, VestenError> {
+        #[derive(Deserialize)]
+        struct Resp {
+            stickers: Vec<StickerItem>,
+        }
+        let r: Resp = self.request_json(Method::GET, "/stickers", None).await?;
+        Ok(r.stickers)
+    }
+
+    pub async fn create_sticker(
+        &self,
+        media_id: &str,
+        label: &str,
+        pack: &str,
+    ) -> Result<StickerItem, VestenError> {
+        #[derive(Deserialize)]
+        struct Resp {
+            sticker: StickerItem,
+        }
+        let r: Resp = self
+            .request_json(
+                Method::POST,
+                "/stickers",
+                Some(json!({ "mediaId": media_id, "label": label, "pack": pack })),
+            )
+            .await?;
+        Ok(r.sticker)
+    }
+
+    pub async fn delete_sticker(&self, sticker_id: &str) -> Result<(), VestenError> {
+        self.request_ok(Method::DELETE, &format!("/stickers/{sticker_id}"), None)
+            .await
+    }
+
+    pub async fn qr_start(
+        &self,
+        pub_box: &str,
+        device_label: &str,
+    ) -> Result<QrStartResponse, VestenError> {
+        self.request_json(
+            Method::POST,
+            "/auth/qr/start",
+            Some(json!({ "pubBox": pub_box, "deviceLabel": device_label })),
+        )
+        .await
+    }
+
+    pub async fn qr_status(&self, poll_token: &str) -> Result<QrStatusResponse, VestenError> {
+        let enc = urlencoding_component(poll_token);
+        self.request_json(Method::GET, &format!("/auth/qr/status/{enc}"), None)
+            .await
+    }
+
+    pub async fn send_message_forwarded(
+        &self,
+        conversation_id: &str,
+        id: &str,
+        ciphertext: &str,
+        nonce: &str,
+        forwarded: bool,
+    ) -> Result<RawMessage, VestenError> {
+        #[derive(Deserialize)]
+        struct Resp {
+            message: RawMessage,
+        }
+        let r: Resp = self
+            .request_json(
+                Method::POST,
+                &format!("/conversations/{conversation_id}/messages"),
+                Some(json!({
+                    "id": id,
+                    "ciphertext": ciphertext,
+                    "nonce": nonce,
+                    "forwarded": forwarded,
+                })),
+            )
+            .await?;
+        Ok(r.message)
     }
 }
 
