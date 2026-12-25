@@ -129,12 +129,12 @@ export const hub = {
       const now = Date.now();
       if (now - client.lastTypingAt < 700) return;
       client.lastTypingAt = now;
-      const member = await one<{ typing_enabled: boolean }>(
-        `SELECT u.typing_enabled FROM conversation_members cm JOIN users u ON u.id = cm.user_id
+      const member = await one<{ typing_enabled: boolean; typing_visible: boolean }>(
+        `SELECT u.typing_enabled, cm.typing_visible FROM conversation_members cm JOIN users u ON u.id = cm.user_id
           WHERE cm.conversation_id = $1 AND cm.user_id = $2`,
         [parsed.conversationId, client.userId],
       );
-      if (!member || !member.typing_enabled) return;
+      if (!member || !member.typing_enabled || member.typing_visible === false) return;
       const rows = await q<{ user_id: string }>(
         'SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND user_id <> $2',
         [parsed.conversationId, client.userId],

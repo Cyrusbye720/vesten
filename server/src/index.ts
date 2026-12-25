@@ -56,11 +56,13 @@ async function cleanup(): Promise<void> {
       await q('DELETE FROM moments WHERE id = ANY($1::uuid[])', [ids]);
       await Promise.all(media.map((row) => fs.unlink(path.join(CFG.dataDir, 'media', row.id)).catch(() => undefined)));
     }
+    await q('DELETE FROM messages WHERE expires_at IS NOT NULL AND expires_at < now()');
     const orphans = await q<{ id: string }>(
       `SELECT id FROM media
         WHERE moment_id IS NULL AND conversation_id IS NULL
-          AND purpose <> 'avatar'
+          AND purpose NOT IN ('avatar', 'sticker', 'wallpaper')
           AND id NOT IN (SELECT avatar_media_id FROM users WHERE avatar_media_id IS NOT NULL)
+          AND id NOT IN (SELECT wallpaper_media_id FROM conversation_members WHERE wallpaper_media_id IS NOT NULL)
           AND created_at < now() - interval '1 day'`,
     );
     if (orphans.length > 0) {

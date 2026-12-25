@@ -157,8 +157,12 @@ CREATE TABLE IF NOT EXISTS conversations (
   id uuid PRIMARY KEY,
   type text NOT NULL CHECK (type IN ('dm','crew')),
   created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  disappear_seconds integer NOT NULL DEFAULT 0,
+  pinned_message_id uuid,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS disappear_seconds integer NOT NULL DEFAULT 0;
+ALTER TABLE conversations ADD COLUMN IF NOT EXISTS pinned_message_id uuid;
 
 CREATE TABLE IF NOT EXISTS conversation_members (
   conversation_id uuid NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -167,8 +171,14 @@ CREATE TABLE IF NOT EXISTS conversation_members (
   wrapped_key text NOT NULL,
   joined_at timestamptz NOT NULL DEFAULT now(),
   last_read_at timestamptz,
+  read_receipts_enabled boolean NOT NULL DEFAULT true,
+  typing_visible boolean NOT NULL DEFAULT true,
+  wallpaper_media_id uuid,
   PRIMARY KEY (conversation_id, user_id)
 );
+ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS read_receipts_enabled boolean NOT NULL DEFAULT true;
+ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS typing_visible boolean NOT NULL DEFAULT true;
+ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS wallpaper_media_id uuid;
 CREATE INDEX IF NOT EXISTS conversation_members_user_idx ON conversation_members(user_id);
 
 CREATE TABLE IF NOT EXISTS crew_invites (
@@ -207,12 +217,17 @@ CREATE TABLE IF NOT EXISTS messages (
   reply_to_id uuid REFERENCES messages(id) ON DELETE SET NULL,
   ciphertext text,
   nonce text,
+  forwarded boolean NOT NULL DEFAULT false,
+  expires_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   edited_at timestamptz,
   deleted_at timestamptz
 );
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_id uuid REFERENCES messages(id) ON DELETE SET NULL;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS forwarded boolean NOT NULL DEFAULT false;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS expires_at timestamptz;
 CREATE INDEX IF NOT EXISTS messages_conv_idx ON messages(conversation_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS messages_exp_idx ON messages(expires_at) WHERE expires_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS message_reactions (
   message_id uuid NOT NULL REFERENCES messages(id) ON DELETE CASCADE,

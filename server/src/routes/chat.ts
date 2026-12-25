@@ -38,6 +38,8 @@ type MessageRow = {
   reply_to_id?: string | null;
   ciphertext: string | null;
   nonce: string | null;
+  forwarded?: boolean;
+  expires_at?: string | null;
   created_at: string;
   edited_at?: string | null;
   deleted_at: string | null;
@@ -51,6 +53,8 @@ function serializeMessage(row: MessageRow) {
     replyToId: row.reply_to_id || null,
     ciphertext: row.ciphertext,
     nonce: row.nonce,
+    forwarded: Boolean(row.forwarded),
+    expiresAt: toIsoTimestamp(row.expires_at),
     createdAt: row.created_at,
     editedAt: row.edited_at || null,
     deleted: Boolean(row.deleted_at),
@@ -115,13 +119,15 @@ export function buildConversationReadEvent(conversationId: string, userId: strin
 chat.get('/conversations', async (c) => {
   const me = c.get('user');
   const convRows = await q<any>(
-    `SELECT c.id, c.type, c.created_at, cm.wrapped_key, cm.last_read_at, cm.role,
+    `SELECT c.id, c.type, c.created_at, c.disappear_seconds, c.pinned_message_id,
+            cm.wrapped_key, cm.last_read_at, cm.role,
+            cm.read_receipts_enabled, cm.typing_visible, cm.wallpaper_media_id,
             cmeta.ciphertext AS meta_ct, cmeta.nonce AS meta_nonce
        FROM conversation_members cm
        JOIN conversations c ON c.id = cm.conversation_id
        LEFT JOIN crew_meta cmeta ON cmeta.conversation_id = c.id
       WHERE cm.user_id = $1
-      ORDER BY COALESCE((SELECT max(m.created_at) FROM messages m WHERE m.conversation_id = c.id AND m.deleted_at IS NULL), c.created_at) DESC`,
+      ORDER BY COALESCE((SELECT max(m.created_at) FROM messages m WHERE m.conversation_id = c.id AND m.deleted_at IS NULL AND (m.expires_at IS NULL OR m.expires_at > now())), c.created_at) DESC`,
     [me.id],
   );
   if (convRows.length === 0) return c.json({ conversations: [] });
@@ -136,9 +142,10 @@ chat.get('/conversations', async (c) => {
     [ids],
   );
   const lastMessages = await q<any>(
-    `SELECT DISTINCT ON (m.conversation_id) m.conversation_id, m.id, m.sender_id, m.reply_to_id, m.ciphertext, m.nonce, m.created_at, m.edited_at, m.deleted_at
+    `SELECT DISTINCT ON (m.conversation_id) m.conversation_id, m.id, m.sender_id, m.reply_to_id, m.ciphertext, m.nonce, m.forwarded, m.expires_at, m.created_at, m.edited_at, m.deleted_at
        FROM messages m
       WHERE m.conversation_id = ANY($1::uuid[])
+        AND (m.expires_at IS NULL OR m.expires_at > now())
       ORDER BY m.conversation_id, m.created_at DESC, m.id DESC`,
     [ids],
   );
@@ -149,6 +156,7 @@ chat.get('/conversations', async (c) => {
       WHERE m.conversation_id = ANY($2::uuid[])
         AND m.sender_id IS DISTINCT FROM $1
         AND m.deleted_at IS NULL
+        AND (m.expires_at IS NULL OR m.expires_at > now())
         AND (cm.last_read_at IS NULL OR m.created_at > cm.last_read_at)
       GROUP BY m.conversation_id`,
     [me.id, ids],
@@ -171,6 +179,11 @@ chat.get('/conversations', async (c) => {
         role: row.role,
         wrappedKey: row.wrapped_key,
         lastReadAt: row.last_read_at,
+        disappearSeconds: Number(row.disappear_seconds || 0),
+        pinnedMessageId: row.pinned_message_id || null,
+        myReadReceiptsEnabled: row.read_receipts_enabled !== false,
+        myTypingVisible: row.typing_visible !== false,
+        myWallpaperMediaId: row.wallpaper_media_id || null,
         meta: row.meta_ct ? { ciphertext: row.meta_ct, nonce: row.meta_nonce } : null,
         members: memberMap.get(row.id) || [],
         lastMessage: last
@@ -500,11 +513,12 @@ chat.get('/conversations/:id/messages', async (c) => {
   const limit = Math.min(Math.max(Number.isFinite(limitRaw) ? limitRaw : 50, 1), 100);
   const pageToken = decodePageToken(c.req.query('pageToken'));
   const rows = await q<any>(
-    `SELECT m.id, m.sender_id, m.reply_to_id, m.ciphertext, m.nonce, m.created_at, m.edited_at, m.deleted_at,
+    `SELECT m.id, m.sender_id, m.reply_to_id, m.ciphertext, m.nonce, m.forwarded, m.expires_at, m.created_at, m.edited_at, m.deleted_at,
             COALESCE((SELECT json_agg(json_build_object('userId', r.user_id, 'ciphertext', r.ciphertext, 'nonce', r.nonce))
                         FROM message_reactions r WHERE r.message_id = m.id), '[]'::json) AS reactions
        FROM messages m
       WHERE m.conversation_id = $1
+        AND (m.expires_at IS NULL OR m.expires_at > now())
         AND ($2::timestamptz IS NULL OR (m.created_at, m.id) < ($2::timestamptz, $3::uuid))
       ORDER BY m.created_at DESC, m.id DESC
       LIMIT $4`,
@@ -533,6 +547,7 @@ chat.post('/conversations/:id/messages', rateLimit('message-send', 240, 60_000, 
       ciphertext: b64(16, 32000),
       nonce: b64(24, 24),
       replyToId: uuid.optional().nullable(),
+      forwarded: z.boolean().optional(),
     }),
   );
   let replyToId: string | null = null;
@@ -543,16 +558,22 @@ chat.post('/conversations/:id/messages', rateLimit('message-send', 240, 60_000, 
     ]);
     if (parent) replyToId = body.replyToId;
   }
+  const convRow = await one<{ disappear_seconds: number }>(
+    'SELECT disappear_seconds FROM conversations WHERE id = $1',
+    [conversationId],
+  );
+  const disappearSeconds = Number(convRow?.disappear_seconds || 0);
+  const expiresAt = disappearSeconds > 0 ? new Date(Date.now() + disappearSeconds * 1000).toISOString() : null;
   const inserted = await one<any>(
-    `INSERT INTO messages (id, conversation_id, sender_id, reply_to_id, ciphertext, nonce)
-     VALUES ($1, $2, $3, $4, $5, $6)
+    `INSERT INTO messages (id, conversation_id, sender_id, reply_to_id, ciphertext, nonce, forwarded, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
      ON CONFLICT (id) DO NOTHING
-     RETURNING id, sender_id, reply_to_id, ciphertext, nonce, created_at, edited_at, deleted_at`,
-    [body.id, conversationId, me.id, replyToId, body.ciphertext, body.nonce],
+     RETURNING id, sender_id, reply_to_id, ciphertext, nonce, forwarded, expires_at, created_at, edited_at, deleted_at`,
+    [body.id, conversationId, me.id, replyToId, body.ciphertext, body.nonce, Boolean(body.forwarded), expiresAt],
   );
   if (!inserted) {
     const existing = await one<any>(
-      'SELECT id, sender_id, reply_to_id, ciphertext, nonce, created_at, edited_at, deleted_at FROM messages WHERE id = $1 AND conversation_id = $2',
+      'SELECT id, sender_id, reply_to_id, ciphertext, nonce, forwarded, expires_at, created_at, edited_at, deleted_at FROM messages WHERE id = $1 AND conversation_id = $2',
       [body.id, conversationId],
     );
     if (!existing) throw new ApiError(409, 'CONFLICT', 'Message could not be saved.');
@@ -571,14 +592,91 @@ chat.put('/conversations/:id/read', async (c) => {
   const me = c.get('user');
   const conversationId = c.req.param('id');
   await requireConversationMember(conversationId, me.id);
-  const updated = await one<{ last_read_at: string | Date }>(
-    'UPDATE conversation_members SET last_read_at = now() WHERE conversation_id = $1 AND user_id = $2 RETURNING last_read_at',
+  const updated = await one<{ last_read_at: string | Date; read_receipts_enabled: boolean }>(
+    'UPDATE conversation_members SET last_read_at = now() WHERE conversation_id = $1 AND user_id = $2 RETURNING last_read_at, read_receipts_enabled',
     [conversationId, me.id],
   );
   const readAt = toIsoTimestamp(updated?.last_read_at) || new Date().toISOString();
-  const ids = await memberIdsOf(conversationId);
-  hub.sendToUsers(ids, buildConversationReadEvent(conversationId, me.id, readAt));
+  if (updated?.read_receipts_enabled !== false) {
+    const ids = await memberIdsOf(conversationId);
+    hub.sendToUsers(ids, buildConversationReadEvent(conversationId, me.id, readAt));
+  }
   return c.json({ ok: true, readAt });
+});
+
+chat.put('/conversations/:id/settings', async (c) => {
+  const me = c.get('user');
+  const conversationId = c.req.param('id');
+  await requireConversationMember(conversationId, me.id);
+  const body = await parseJson(
+    c,
+    z.object({
+      disappearSeconds: z.union([z.literal(0), z.literal(86400), z.literal(604800)]),
+    }),
+  );
+  await q('UPDATE conversations SET disappear_seconds = $1 WHERE id = $2', [body.disappearSeconds, conversationId]);
+  const ids = await memberIdsOf(conversationId);
+  hub.sendToUsers(ids, { type: 'conversation:updated', conversationId });
+  return c.json({ ok: true, disappearSeconds: body.disappearSeconds });
+});
+
+chat.put('/conversations/:id/pin', async (c) => {
+  const me = c.get('user');
+  const conversationId = c.req.param('id');
+  await requireConversationMember(conversationId, me.id);
+  const body = await parseJson(c, z.object({ messageId: uuid.nullable() }));
+  if (body.messageId) {
+    const msg = await one(
+      'SELECT 1 AS ok FROM messages WHERE id = $1 AND conversation_id = $2 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > now())',
+      [body.messageId, conversationId],
+    );
+    if (!msg) throw new ApiError(404, 'NOT_FOUND', 'Message not found.');
+  }
+  await q('UPDATE conversations SET pinned_message_id = $1 WHERE id = $2', [body.messageId, conversationId]);
+  const ids = await memberIdsOf(conversationId);
+  hub.sendToUsers(ids, { type: 'conversation:updated', conversationId });
+  return c.json({ ok: true, pinnedMessageId: body.messageId });
+});
+
+chat.put('/conversations/:id/privacy', async (c) => {
+  const me = c.get('user');
+  const conversationId = c.req.param('id');
+  await requireConversationMember(conversationId, me.id);
+  const body = await parseJson(
+    c,
+    z.object({
+      readReceiptsEnabled: z.boolean().optional(),
+      typingVisible: z.boolean().optional(),
+      wallpaperMediaId: uuid.nullable().optional(),
+    }),
+  );
+  if (body.wallpaperMediaId) {
+    const media = await one<{ id: string }>('SELECT id FROM media WHERE id = $1 AND owner_id = $2', [body.wallpaperMediaId, me.id]);
+    if (!media) throw new ApiError(404, 'NOT_FOUND', 'Wallpaper upload not found.');
+    await q("UPDATE media SET purpose = 'wallpaper', conversation_id = $1 WHERE id = $2", [conversationId, body.wallpaperMediaId]);
+  }
+  const updated = await one<any>(
+    `UPDATE conversation_members
+        SET read_receipts_enabled = COALESCE($1, read_receipts_enabled),
+            typing_visible = COALESCE($2, typing_visible),
+            wallpaper_media_id = CASE WHEN $3::boolean THEN $4::uuid ELSE wallpaper_media_id END
+      WHERE conversation_id = $5 AND user_id = $6
+      RETURNING read_receipts_enabled, typing_visible, wallpaper_media_id`,
+    [
+      body.readReceiptsEnabled ?? null,
+      body.typingVisible ?? null,
+      body.wallpaperMediaId !== undefined,
+      body.wallpaperMediaId ?? null,
+      conversationId,
+      me.id,
+    ],
+  );
+  return c.json({
+    ok: true,
+    readReceiptsEnabled: updated.read_receipts_enabled !== false,
+    typingVisible: updated.typing_visible !== false,
+    wallpaperMediaId: updated.wallpaper_media_id || null,
+  });
 });
 
 async function requireMessageAccess(messageId: string, userId: string): Promise<{ conversation_id: string; sender_id: string | null; type: string; deleted_at: string | null }> {
@@ -653,6 +751,7 @@ chat.delete('/messages/:id', async (c) => {
   const message = await requireMessageAccess(messageId, me.id);
   if (message.sender_id !== me.id) throw new ApiError(403, 'FORBIDDEN', 'You can only delete your own messages.');
   await q('UPDATE messages SET deleted_at = now(), ciphertext = NULL, nonce = NULL WHERE id = $1', [messageId]);
+  await q('UPDATE conversations SET pinned_message_id = NULL WHERE id = $1 AND pinned_message_id = $2', [message.conversation_id, messageId]);
   await q('DELETE FROM message_reactions WHERE message_id = $1', [messageId]);
   const ids = await memberIdsOf(message.conversation_id);
   hub.sendToUsers(ids, { type: 'message:deleted', conversationId: message.conversation_id, messageId });
@@ -812,7 +911,7 @@ chat.get('/media/:id', async (c) => {
   if (!allowed && media.purpose === 'avatar') {
     allowed = await areFriends(me.id, media.owner_id);
   }
-  if (!allowed && media.conversation_id) {
+  if (!allowed && media.conversation_id && media.purpose !== 'wallpaper') {
     const member = await one('SELECT 1 AS ok FROM conversation_members WHERE conversation_id = $1 AND user_id = $2', [media.conversation_id, me.id]);
     allowed = Boolean(member);
   }
