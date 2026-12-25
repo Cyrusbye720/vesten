@@ -6,6 +6,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Icon, type IconName } from '../components/GimpArt';
 import { Modal } from '../components/Modal';
 import { PasswordPromptDialog } from '../components/PasswordPromptDialog';
+import { QrApproveDialog } from '../components/QrApproveDialog';
 import { RecoveryKitDialog } from '../components/RecoveryKitDialog';
 import { ThemeStudio } from '../components/ThemeStudio';
 import { useAuth } from '../context/AuthContext';
@@ -76,6 +77,8 @@ export function YouPage() {
     user,
     me,
     keyring,
+    savedAccounts,
+    removeSavedAccount,
     logout,
     refreshMe,
     verifyPassword,
@@ -148,6 +151,7 @@ export function YouPage() {
   const [revokeOthersOpen, setRevokeOthersOpen] = useState(false);
 
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteConfirm, setDeleteConfirm] = useState('');
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -1419,6 +1423,74 @@ export function YouPage() {
         </div>
       </section>
 
+      <section className="settings-card" aria-labelledby="accounts-heading">
+        <header className="settings-head">
+          <span className="settings-icon" aria-hidden="true">
+            <Icon name="users" size={19} />
+          </span>
+          <div>
+            <h3 id="accounts-heading">Accounts &amp; linked devices</h3>
+            <p>Switch between saved accounts or pair a desktop app with a QR pairing code.</p>
+          </div>
+        </header>
+        <div className="settings-body">
+          <div className="chip-row" style={{ marginBottom: '0.75rem' }}>
+            <button type="button" className="btn btn-soft btn-sm" onClick={() => setQrOpen(true)}>
+              <Icon name="laptop" size={15} /> Link desktop device
+            </button>
+            <button
+              type="button"
+              className="btn btn-soft btn-sm"
+              onClick={async () => {
+                await logout();
+                navigate('/auth');
+              }}
+            >
+              <Icon name="user-plus" size={15} /> Add account
+            </button>
+          </div>
+          {savedAccounts.length > 0 ? (
+            <ul className="legal-link-list">
+              {savedAccounts.map((entry) => {
+                const isCurrent = entry.id === user?.id;
+                return (
+                  <li key={entry.id} className="legal-link-row" style={{ justifyContent: 'space-between' }}>
+                    <span>
+                      <strong>@{entry.handle}</strong>
+                      <span>{isCurrent ? 'Active on this device' : 'Saved account'}</span>
+                    </span>
+                    <div className="chip-row">
+                      {!isCurrent ? (
+                        <button
+                          type="button"
+                          className="btn btn-soft btn-sm"
+                          onClick={async () => {
+                            await logout();
+                            navigate(`/auth?handle=${encodeURIComponent(entry.handle)}`);
+                          }}
+                        >
+                          Switch
+                        </button>
+                      ) : null}
+                      {!isCurrent ? (
+                        <button
+                          type="button"
+                          className="icon-btn icon-btn-sm"
+                          aria-label={`Remove @${entry.handle}`}
+                          onClick={() => removeSavedAccount(entry.id)}
+                        >
+                          <Icon name="x" size={14} />
+                        </button>
+                      ) : null}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+        </div>
+      </section>
+
       <section className="settings-card settings-card-about" aria-labelledby="about-heading">
         <header className="settings-head">
           <span className="settings-icon" aria-hidden="true">
@@ -1465,6 +1537,7 @@ export function YouPage() {
         </div>
       </section>
 
+      <QrApproveDialog open={qrOpen} onClose={() => setQrOpen(false)} />
       <ConfirmDialog
         open={Boolean(revokeTarget)}
         title={revokeTarget?.current ? 'Sign out this device?' : 'Revoke this session?'}
@@ -1474,6 +1547,7 @@ export function YouPage() {
         onConfirm={() => void revokeSession()}
         onClose={() => { if (!revoking) setRevokeTarget(null); }}
       />
+      <QrApproveDialog open={qrOpen} onClose={() => setQrOpen(false)} />
       <ConfirmDialog
         open={revokeOthersOpen}
         title="Sign out other devices?"

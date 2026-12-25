@@ -132,3 +132,44 @@ export async function clearPersistedKeyRing(): Promise<void> {
     }
   }
 }
+
+const ACCOUNTS_KEY = 'vesten.accounts.v1';
+
+export type StoredAccount = {
+  id: string;
+  handle: string;
+  displayName: string;
+  lastUsedAt: number;
+};
+
+export function listSavedAccounts(): StoredAccount[] {
+  try {
+    const raw = window.localStorage.getItem(ACCOUNTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((item) => item && typeof item.handle === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveAccountSlot(entry: Omit<StoredAccount, 'lastUsedAt'>): StoredAccount[] {
+  const existing = listSavedAccounts().filter((item) => item.id !== entry.id && item.handle !== entry.handle);
+  const next: StoredAccount[] = [{ ...entry, lastUsedAt: Date.now() }, ...existing].slice(0, 6);
+  try {
+    window.localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(next));
+  } catch {
+    void 0;
+  }
+  return next;
+}
+
+export function removeAccountSlot(idOrHandle: string): StoredAccount[] {
+  const next = listSavedAccounts().filter((item) => item.id !== idOrHandle && item.handle !== idOrHandle);
+  try {
+    window.localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(next));
+  } catch {
+    void 0;
+  }
+  return next;
+}

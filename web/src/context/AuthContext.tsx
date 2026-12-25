@@ -25,7 +25,15 @@ import {
   unwrapKeyRing,
 } from '../lib/crypto';
 import { clearChatCache } from '../lib/chatCache';
-import { clearPersistedKeyRing, loadUnlockedKeyRing, persistUnlockedKeyRing } from '../lib/storage';
+import {
+  clearPersistedKeyRing,
+  listSavedAccounts,
+  loadUnlockedKeyRing,
+  persistUnlockedKeyRing,
+  removeAccountSlot,
+  saveAccountSlot,
+  type StoredAccount,
+} from '../lib/storage';
 import { clearNativeToken, initNative, isNative, setNativeToken } from '../lib/native';
 import { authenticateWithPasskey } from '../lib/passkeys';
 import type { MeUser, SessionUser } from '../types';
@@ -38,6 +46,8 @@ type AuthContextValue = {
   me: MeUser | null;
   keyring: KeyRing | null;
   authKey: string | null;
+  savedAccounts: StoredAccount[];
+  removeSavedAccount: (idOrHandle: string) => void;
   register: (input: { handle: string; password: string; displayName: string }) => Promise<{ codes: string[] }>;
   login: (handle: string, password: string) => Promise<void>;
   loginWithPasskey: (handle?: string) => Promise<'unlocked' | 'locked'>;
@@ -100,6 +110,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<MeUser | null>(null);
   const [keyring, setKeyring] = useState<KeyRing | null>(null);
   const [authKey, setAuthKey] = useState<string | null>(null);
+  const [savedAccounts, setSavedAccounts] = useState<StoredAccount[]>(() => listSavedAccounts());
+
+  const removeSavedAccount = useCallback((idOrHandle: string) => {
+    setSavedAccounts(removeAccountSlot(idOrHandle));
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    setSavedAccounts(
+      saveAccountSlot({
+        id: user.id,
+        handle: user.handle,
+        displayName: user.handle,
+      }),
+    );
+  }, [user]);
 
   const resetLocalState = useCallback(() => {
     setUser(null);
@@ -439,6 +465,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       me,
       keyring,
       authKey,
+      savedAccounts,
+      removeSavedAccount,
       register,
       login,
       loginWithPasskey,
@@ -460,6 +488,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       me,
       keyring,
       authKey,
+      savedAccounts,
+      removeSavedAccount,
       register,
       login,
       loginWithPasskey,
