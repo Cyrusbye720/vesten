@@ -98,6 +98,8 @@ export type RawMessage = {
   replyToId?: string | null;
   ciphertext: string | null;
   nonce: string | null;
+  forwarded?: boolean;
+  expiresAt?: string | null;
   createdAt: string;
   editedAt?: string | null;
   deleted: boolean;
@@ -118,6 +120,11 @@ export type RawConversation = {
   role: string;
   wrappedKey: string;
   lastReadAt: string | null;
+  disappearSeconds?: number;
+  pinnedMessageId?: string | null;
+  myReadReceiptsEnabled?: boolean;
+  myTypingVisible?: boolean;
+  myWallpaperMediaId?: string | null;
   meta: ProfileCipher | null;
   members: ConversationMember[];
   lastMessage: {
@@ -155,8 +162,25 @@ export type MediaMeta = {
   name: string;
   mime: string;
   size: number;
-  kind: 'image' | 'video' | 'file' | 'voice';
+  kind: 'image' | 'video' | 'file' | 'voice' | 'sticker';
   duration?: number;
+};
+
+export type StickerItem = {
+  id: string;
+  mediaId: string;
+  label: string;
+  pack: string;
+  createdAt: string;
+};
+
+export type SavedAccountEntry = {
+  id: string;
+  handle: string;
+  displayName: string;
+  savedAt: number;
+  nativeToken?: string;
+  wrappedEnvelope?: string;
 };
 
 export type MomentAttachment = {
