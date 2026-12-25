@@ -2,6 +2,7 @@ use image::{ImageFormat, Rgba, RgbaImage};
 use std::io::Cursor;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum StickerShape {
     Circle,
     Rounded,

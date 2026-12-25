@@ -5,6 +5,7 @@ mod autostart;
 mod chat_cache;
 mod i18n;
 mod icons;
+mod media_cache;
 mod models;
 mod ops;
 mod sticker_maker;
@@ -1208,6 +1209,7 @@ impl VestenDesktop {
                     });
                 }
                 store::clear_session();
+                media_cache::clear_all();
                 self.snap = Snapshot::default();
                 self.msg_cache.clear();
                 self.messages.clear();

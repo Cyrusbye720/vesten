@@ -193,7 +193,7 @@ pub async fn load_snapshot(origin: String, token: String, ring: KeyRing) -> Resu
     let mut avatars = Vec::new();
 
     if let Some(mid) = &me.avatar_media_id {
-        if let Ok(enc) = api.download_media(mid).await {
+        if let Ok(enc) = download_media_cached(&api, mid).await {
             if let Ok(plain) = decrypt_blob(&ring.profile_key, &enc) {
                 avatars.push((me.id.clone(), plain));
             }
@@ -219,7 +219,7 @@ pub async fn load_snapshot(origin: String, token: String, ring: KeyRing) -> Resu
                     status = dec.status;
                 }
                 if let Some(mid) = &f.avatar_media_id {
-                    if let Ok(enc) = api.download_media(mid).await {
+                    if let Ok(enc) = download_media_cached(&api, mid).await {
                         if let Ok(plain) = decrypt_blob(&fk, &enc) {
                             avatars.push((f.id.clone(), plain));
                         }
@@ -336,7 +336,7 @@ pub async fn load_snapshot(origin: String, token: String, ring: KeyRing) -> Resu
     let (moments, media_jobs) = decode_moments(raw_moments.items, &ring);
     let mut media = Vec::new();
     for (mid, key) in media_jobs {
-        if let Ok(enc) = api.download_media(&mid).await {
+        if let Ok(enc) = download_media_cached(&api, &mid).await {
             if let Ok(plain) = decrypt_blob(&key, &enc) {
                 media.push((mid, plain));
             }
@@ -441,7 +441,7 @@ pub async fn load_more_moments(
     let (items, jobs) = decode_moments(page.items, &ring);
     let mut media = Vec::new();
     for (mid, key) in jobs {
-        if let Ok(enc) = api.download_media(&mid).await {
+        if let Ok(enc) = download_media_cached(&api, &mid).await {
             if let Ok(plain) = decrypt_blob(&key, &enc) {
                 media.push((mid, plain));
             }
@@ -472,7 +472,7 @@ pub async fn load_thread_messages(
         let vm = decode_single_message(m, &conv_key, &my_id, &my_handle, &fmap);
         if let Some(mid) = &vm.media_id {
             if vm.media_kind.as_deref() == Some("image") {
-                if let Ok(enc) = api.download_media(mid).await {
+                if let Ok(enc) = download_media_cached(&api, mid).await {
                     if let Ok(plain) = decrypt_blob(&conv_key, &enc) {
                         media.push((mid.clone(), plain));
                     }
@@ -657,13 +657,22 @@ pub async fn load_archived(
     let (moments, jobs) = decode_moments(page.items, &ring);
     let mut media = Vec::new();
     for (mid, key) in jobs {
-        if let Ok(enc) = api.download_media(&mid).await {
+        if let Ok(enc) = download_media_cached(&api, &mid).await {
             if let Ok(plain) = decrypt_blob(&key, &enc) {
                 media.push((mid, plain));
             }
         }
     }
     Ok((moments, media))
+}
+
+async fn download_media_cached(api: &ApiClient, media_id: &str) -> Result<Vec<u8>, String> {
+    if let Some(cached) = crate::media_cache::read(media_id) {
+        return Ok(cached);
+    }
+    let enc = api.download_media(media_id).await.map_err(|e| e.to_string())?;
+    crate::media_cache::write(media_id, &enc);
+    Ok(enc)
 }
 
 pub fn guess_mime(path: &std::path::Path) -> (&'static str, &'static str) {

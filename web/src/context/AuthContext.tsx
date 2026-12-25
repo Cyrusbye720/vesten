@@ -25,6 +25,7 @@ import {
   unwrapKeyRing,
 } from '../lib/crypto';
 import { clearChatCache } from '../lib/chatCache';
+import { clearMediaCache } from '../lib/mediaCache';
 import {
   clearPersistedKeyRing,
   listSavedAccounts,
@@ -135,6 +136,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setStatus('anonymous');
     void clearPersistedKeyRing();
     void clearChatCache();
+    void clearMediaCache();
     void clearNativeToken();
   }, []);
 

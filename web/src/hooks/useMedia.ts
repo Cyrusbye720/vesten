@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { apiBlob, apiUpload } from '../lib/api';
 import { decryptBlob, encryptBlob } from '../lib/crypto';
 import { downloadBlob } from '../lib/format';
+import { readCachedMedia, writeCachedMedia } from '../lib/mediaCache';
 
 export async function uploadEncryptedMedia(
   keyB64: string,
@@ -16,7 +17,9 @@ export async function uploadEncryptedMedia(
 }
 
 export async function fetchDecryptedMediaBlob(mediaId: string, keyB64: string, mime: string): Promise<Blob> {
-  const encrypted = await apiBlob(`/media/${mediaId}`);
+  const cached = await readCachedMedia(mediaId);
+  const encrypted = cached ?? (await apiBlob(`/media/${mediaId}`));
+  if (!cached) void writeCachedMedia(mediaId, encrypted, 'application/octet-stream');
   const bytes = new Uint8Array(await encrypted.arrayBuffer());
   const decrypted = decryptBlob(keyB64, bytes);
   return new Blob([decrypted as unknown as BlobPart], { type: mime || 'application/octet-stream' });

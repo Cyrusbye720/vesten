@@ -23,6 +23,7 @@ import tech.vesten.app.data.UpdateOutcome
 import tech.vesten.app.data.UpdateProgress
 import tech.vesten.app.data.BlockedUserDto
 import tech.vesten.app.data.ChatCache
+import tech.vesten.app.data.MediaCache
 import tech.vesten.app.data.ConversationMemberView
 import tech.vesten.app.data.ConversationView
 import tech.vesten.app.data.CrewInviteItemDto
@@ -176,6 +177,7 @@ class VestenViewModel : ViewModel() {
     private val api = VestenApi("https://vesten.tech")
     private var store: VestenStore? = null
     private var chatCache: ChatCache? = null
+    private var mediaCacheStore: MediaCache? = null
     private var appContext: Context? = null
     private var ring: KeyRing? = null
     private var ws: WebSocket? = null
@@ -192,6 +194,7 @@ class VestenViewModel : ViewModel() {
         val cache = ChatCache(context.applicationContext)
         store = secureStore
         chatCache = cache
+        mediaCacheStore = MediaCache(context.applicationContext)
         val themeId = secureStore.activeThemeId
         val customThemes = secureStore.loadCustomThemes()
         val bubbleStyle = secureStore.loadMessageStyle()
@@ -595,6 +598,7 @@ class VestenViewModel : ViewModel() {
             messagesByConv.clear()
             chatCache?.clearUser(uid)
             chatCache?.clearAll()
+            mediaCacheStore?.clear()
             store?.clearSession()
             _state.value = UiState(
                 initialized = true,
@@ -806,7 +810,9 @@ class VestenViewModel : ViewModel() {
         if (!isAvatar && _state.value.mediaCache.containsKey(mediaId)) return
         viewModelScope.launch {
             runCatching {
-                val enc = api.downloadMedia(mediaId)
+                val cached = mediaCacheStore?.get(mediaId)
+                val enc = cached ?: api.downloadMedia(mediaId)
+                if (cached == null) mediaCacheStore?.put(mediaId, enc)
                 val plain = vestenDecryptBlob(keyB64, enc)
                 if (isAvatar) {
                     val map = _state.value.avatarCache + (ownerId to plain)
