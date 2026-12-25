@@ -22,14 +22,15 @@ struct VestenApp: App {
                         HomeFeedView(vm: vm, tab: $tab)
                             .tabItem { Label(i18n.string(for: "tab.home"), systemImage: "house") }
                             .tag(0)
-                        FriendsView(vm: vm)
-                            .tabItem { Label(i18n.string(for: "tab.friends"), systemImage: "magnifyingglass") }
+                        ChatsTabView(vm: vm)
+                            .tabItem { Label("Chats", systemImage: "paperplane") }
+                            .badge(vm.unreadChats)
                             .tag(1)
                         CreatePostView(vm: vm, tab: $tab)
                             .tabItem { Label(i18n.string(for: "tab.post"), systemImage: "plus.app") }
                             .tag(2)
-                        PlansView(vm: vm)
-                            .tabItem { Label(i18n.string(for: "tab.plans"), systemImage: "calendar") }
+                        FriendsView(vm: vm)
+                            .tabItem { Label(i18n.string(for: "tab.friends"), systemImage: "magnifyingglass") }
                             .tag(3)
                         ProfileView(vm: vm)
                             .tabItem { Label(i18n.string(for: "tab.profile"), systemImage: "person") }

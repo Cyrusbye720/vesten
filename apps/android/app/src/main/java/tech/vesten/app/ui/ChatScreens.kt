@@ -470,7 +470,7 @@ fun ChatThreadScreen(
                                                 .fillMaxWidth()
                                                 .height(180.dp)
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .clickable { viewingPhoto = bytes to (msg.mediaName ?: "photo") },
+                                                .clickable { bytes?.let { viewingPhoto = it to (msg.mediaName ?: "photo") } },
                                         )
                                     } else {
                                         Text(stringResource(R.string.chats_loading_photo), fontSize = 12.sp, color = if (msg.mine) outText else inText)

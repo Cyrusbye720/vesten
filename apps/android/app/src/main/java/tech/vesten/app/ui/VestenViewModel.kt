@@ -41,12 +41,14 @@ import tech.vesten.app.data.NotificationHelper
 import tech.vesten.app.data.NotificationItemDto
 import tech.vesten.app.data.PlanView
 import tech.vesten.app.data.ReactionView
+import tech.vesten.app.data.SavedAccountDto
 import tech.vesten.app.data.SecurityEventDto
 import tech.vesten.app.data.SessionItemDto
 import tech.vesten.app.data.UpdateInfoDto
 import tech.vesten.app.data.UserSettingsDto
 import tech.vesten.app.data.VestenApi
 import tech.vesten.app.data.VestenStore
+import tech.vesten.app.data.VestenWidgetProvider
 import tech.vesten.app.ui.theme.ChatThemeSpec
 import tech.vesten.app.ui.theme.MessageStylePrefs
 import tech.vesten.app.ui.theme.VestenThemePresets
@@ -414,7 +416,7 @@ class VestenViewModel : ViewModel() {
                 val enc = vestenEncryptBlob(conv.keyB64, pngBytes)
                 val mediaId = api.uploadMedia(enc, conversationId)
                 val msgId = vestenNewId()
-                val env = vestenEncryptMediaMessage(conv.keyB64, "", mediaId, label, "image/png", "sticker", pngBytes.size.toLong())
+                val env = vestenEncryptMediaMessage(conv.keyB64, "", mediaId, label, "image/png", "sticker", pngBytes.size.toULong())
                 api.sendMessage(conversationId, msgId, env.ciphertext, env.nonce, null)
                 refreshActiveConversation(conversationId)
             }.onFailure {

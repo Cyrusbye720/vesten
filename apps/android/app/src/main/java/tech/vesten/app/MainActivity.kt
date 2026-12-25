@@ -11,17 +11,23 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.AddBox
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -221,7 +227,7 @@ private fun VestenRoot(
     val route = entry?.destination?.route ?: "home"
     val homePagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
     val onHomeChatsPage = route == "home" && homePagerState.currentPage == 1
-    val showBottomBar = route in listOf("home", "friends", "create", "plans", "profile") && !onHomeChatsPage
+    val showBottomBar = route in listOf("home", "chats", "friends", "create", "profile") && !onHomeChatsPage
     val openUser: (String) -> Unit = { uid ->
         if (uid == state.userId) {
             nav.navigate("profile") { launchSingleTop = true }
@@ -286,10 +292,19 @@ private fun VestenRoot(
                         label = { Text(stringResource(R.string.nav_home)) },
                     )
                     NavigationBarItem(
-                        selected = route == "friends",
-                        onClick = { nav.navigate("friends") { launchSingleTop = true; popUpTo("home") } },
-                        icon = { Icon(Icons.Outlined.Search, contentDescription = stringResource(R.string.nav_friends)) },
-                        label = { Text(stringResource(R.string.nav_friends)) },
+                        selected = route == "chats",
+                        onClick = { nav.navigate("chats") { launchSingleTop = true; popUpTo("home") } },
+                        icon = {
+                            Box {
+                                Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = stringResource(R.string.chats_title))
+                                if (state.unreadChats > 0) {
+                                    Box(
+                                        modifier = Modifier.align(Alignment.TopEnd).size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                                    )
+                                }
+                            }
+                        },
+                        label = { Text(stringResource(R.string.chats_title)) },
                     )
                     NavigationBarItem(
                         selected = route == "create",
@@ -298,10 +313,10 @@ private fun VestenRoot(
                         label = { Text(stringResource(R.string.nav_post)) },
                     )
                     NavigationBarItem(
-                        selected = route == "plans",
-                        onClick = { nav.navigate("plans") { launchSingleTop = true; popUpTo("home") } },
-                        icon = { Icon(Icons.Outlined.CalendarMonth, contentDescription = stringResource(R.string.nav_plans)) },
-                        label = { Text(stringResource(R.string.nav_plans)) },
+                        selected = route == "friends",
+                        onClick = { nav.navigate("friends") { launchSingleTop = true; popUpTo("home") } },
+                        icon = { Icon(Icons.Outlined.Search, contentDescription = stringResource(R.string.nav_friends)) },
+                        label = { Text(stringResource(R.string.nav_friends)) },
                     )
                     NavigationBarItem(
                         selected = route == "profile",
@@ -316,7 +331,7 @@ private fun VestenRoot(
         NavHost(
             navController = nav,
             startDestination = "home",
-            modifier = if (route in listOf("home", "friends", "create", "plans", "profile")) Modifier.padding(padding) else Modifier,
+            modifier = if (route in listOf("home", "chats", "friends", "create", "profile")) Modifier.padding(padding) else Modifier,
         ) {
             composable("home") {
                 HorizontalPager(
@@ -326,7 +341,7 @@ private fun VestenRoot(
                     if (page == 0) {
                         HomeFeedScreen(
                             state = state,
-                            onOpenChats = { scope.launch { homePagerState.animateScrollToPage(1) } },
+                            onOpenChats = { nav.navigate("plans") { launchSingleTop = true } },
                             onOpenNotifications = { nav.navigate("notifications") },
                             onOpenEmberCapture = { nav.navigate("ember-capture") },
                             onOpenCreate = { nav.navigate("create") },

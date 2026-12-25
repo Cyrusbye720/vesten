@@ -390,17 +390,7 @@ fun HomeFeedScreen(
                     }
                 }
                 IconButton(onClick = onOpenChats) {
-                    Box {
-                        Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = stringResource(R.string.chats_title))
-                        if (state.unreadChats > 0) {
-                            Box(
-                                modifier = Modifier.align(Alignment.TopEnd).size(16.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(if (state.unreadChats > 9) "9+" else "${state.unreadChats}", color = MaterialTheme.colorScheme.onPrimary, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
+                    Icon(Icons.Outlined.CalendarMonth, contentDescription = stringResource(R.string.nav_plans))
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))

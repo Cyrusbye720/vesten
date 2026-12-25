@@ -256,24 +256,9 @@ struct HomeFeedView: View {
                                 }
                             }
                         }
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.25)) {
-                                homePage = 1
-                            }
-                        } label: {
-                            ZStack(alignment: .topTrailing) {
-                                Image(systemName: "paperplane")
-                                    .foregroundStyle(.white)
-                                if vm.unreadChats > 0 {
-                                    Text("\(min(vm.unreadChats, 99))")
-                                        .font(.system(size: 9, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 4)
-                                        .padding(.vertical, 1)
-                                        .background(FrostTheme.sapphire, in: Capsule())
-                                        .offset(x: 7, y: -5)
-                                }
-                            }
+                        NavigationLink(destination: PlansView(vm: vm)) {
+                            Image(systemName: "calendar")
+                                .foregroundStyle(.white)
                         }
                     }
                 } else {
