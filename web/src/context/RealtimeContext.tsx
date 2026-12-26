@@ -185,6 +185,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           });
           void queryClient.invalidateQueries({ queryKey: ['conversations'] });
           if (fromOther) {
+            void api(`/conversations/${conversationId}/delivered`, { method: 'PUT', body: {} }).catch(() => undefined);
             const title = conversation?.title || 'your chat';
             if (!onThread && !backgrounded) {
               toast(`${title}: ${preview}`, 'info');
@@ -192,6 +193,29 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             if (backgrounded) {
               browserNotify(`${title}: ${preview}`, `conv-${conversationId}`, `/chats/${conversationId}`);
             }
+          }
+          break;
+        }
+        case 'conversation:delivered': {
+          const conversationId = event.conversationId as string;
+          const recipientId = event.userId as string;
+          const deliveredAt = typeof event.deliveredAt === 'string' ? event.deliveredAt : new Date().toISOString();
+          if (recipientId !== userIdRef.current) {
+            const deliveredMs = new Date(deliveredAt).getTime();
+            queryClient.setQueryData<MessagesCache>(['messages', conversationId], (current) => {
+              if (!current) return current;
+              return {
+                ...current,
+                messages: current.messages.map((item) => {
+                  if (item.senderId !== userIdRef.current || item.deleted || item.deliveredAt) return item;
+                  const createdMs = new Date(item.createdAt).getTime();
+                  if (Number.isFinite(createdMs) && Number.isFinite(deliveredMs) && createdMs <= deliveredMs) {
+                    return { ...item, deliveredAt };
+                  }
+                  return item;
+                }),
+              };
+            });
           }
           break;
         }
@@ -497,7 +521,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             if (socket.readyState === WebSocket.OPEN) {
               socket.send(JSON.stringify({ type: 'ping' }));
             }
-          }, 25_000);
+          }, 15_000);
         };
         socket.onclose = (closeEvent) => {
           setConnected(false);

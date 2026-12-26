@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import { useIsFetching, useQueryClient } from '@tanstack/react-query';
 import { AmbientControls, AmbientScene } from './AmbientScene';
 import { Avatar } from './Avatar';
 import { HearthMark, Icon, type IconName } from './GimpArt';
@@ -40,6 +41,8 @@ export function AppShell() {
   const location = useLocation();
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const profile = useMeProfile();
+  const queryClient = useQueryClient();
+  const fetchingCount = useIsFetching();
   const conversationsQuery = useConversations();
   const friendsQuery = useFriendsData();
   const notificationsQuery = useNotifications();
@@ -143,18 +146,15 @@ export function AppShell() {
               <h1>{pageTitle}</h1>
             </div>
             <div className="topbar-actions">
-              <Link
-                to="/chats"
-                className="icon-btn topbar-bell"
-                aria-label={unreadMessages > 0 ? `Messages, ${unreadMessages} unread` : 'Open messages'}
+              <button
+                type="button"
+                className={`icon-btn topbar-bell${fetchingCount > 0 ? ' is-spinning' : ''}`}
+                onClick={() => void queryClient.invalidateQueries()}
+                aria-label={fetchingCount > 0 ? 'Syncing latest data' : 'Refresh data'}
+                title={fetchingCount > 0 ? 'Syncing...' : 'Refresh'}
               >
-                <Icon name="send" size={18} />
-                {unreadMessages > 0 ? (
-                  <span className="bell-badge" aria-hidden="true">
-                    {badgeText(unreadMessages)}
-                  </span>
-                ) : null}
-              </Link>
+                <Icon name="refresh" size={17} />
+              </button>
               <AmbientControls compact />
               <button
                 type="button"

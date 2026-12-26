@@ -101,6 +101,7 @@ export type RawMessage = {
   forwarded?: boolean;
   expiresAt?: string | null;
   createdAt: string;
+  deliveredAt?: string | null;
   editedAt?: string | null;
   deleted: boolean;
   reactions: MessageReactionCipher[];
@@ -224,6 +225,7 @@ export type MomentView = {
   text: string;
   attachments: MomentAttachment[];
   createdAt: string;
+  deliveredAt?: string | null;
   editedAt?: string | null;
   archivedAt?: string | null;
   expiresAt: string | null;
@@ -246,6 +248,7 @@ export type RawMoment = {
   ciphertext: string;
   nonce: string;
   createdAt: string;
+  deliveredAt?: string | null;
   editedAt?: string | null;
   archivedAt?: string | null;
   expiresAt: string | null;

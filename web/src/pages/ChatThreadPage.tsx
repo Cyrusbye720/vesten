@@ -108,6 +108,8 @@ type MessageItemProps = {
   avatarMediaId: string | null;
   avatarKeyB64: string | null;
   keyB64: string;
+  isDelivered: boolean;
+  isSeen: boolean;
   seenLabel?: string | null;
   pickerOpen: boolean;
   reactionBusy: boolean;
@@ -137,6 +139,8 @@ function MessageItem({
   avatarMediaId,
   avatarKeyB64,
   keyB64,
+  isDelivered,
+  isSeen,
   seenLabel,
   pickerOpen,
   reactionBusy,
@@ -246,6 +250,39 @@ function MessageItem({
         <div className="msg-meta">
           <time dateTime={message.createdAt}>{formatClock(message.createdAt)}</time>
           {message.editedAt ? <span className="msg-edited">edited</span> : null}
+          {mine && !message.deleted ? (
+            <span
+              className={`msg-stars ${
+                message.pending
+                  ? 'msg-stars-pending'
+                  : isSeen
+                    ? 'msg-stars-seen'
+                    : isDelivered
+                      ? 'msg-stars-delivered'
+                      : 'msg-stars-sent'
+              }`}
+              aria-label={
+                message.pending
+                  ? 'Sending'
+                  : isSeen
+                    ? 'Seen'
+                    : isDelivered
+                      ? 'Delivered'
+                      : 'Sent'
+              }
+            >
+              {message.pending ? (
+                <Icon name="star" size={11} />
+              ) : isSeen || isDelivered ? (
+                <>
+                  <Icon name="star-filled" size={11} />
+                  <Icon name="star-filled" size={11} />
+                </>
+              ) : (
+                <Icon name="star-filled" size={11} />
+              )}
+            </span>
+          ) : null}
           {message.pending ? <span className="msg-edited">queued offline</span> : null}
           {canReact ? (
             <div className="msg-tools">
@@ -311,8 +348,8 @@ function MessageItem({
           ) : null}
         </div>
         {seenLabel ? (
-          <span className="msg-seen">
-            <Icon name="check-check" size={12} /> {seenLabel}
+          <span className="msg-seen msg-seen-blue">
+            {seenLabel}
           </span>
         ) : null}
       </div>
@@ -1157,19 +1194,21 @@ export function ChatThreadPage() {
     const authorHandle = directory.handleFor(message.senderId);
     const av = directory.avatarFor(message.senderId);
     const repliedMessage = message.replyToId ? viewMap.get(message.replyToId) : undefined;
+    const sentMs = new Date(message.createdAt).getTime();
+    const readers = mine && !message.deleted && !message.pending
+      ? conversation.members
+          .filter((member) => member.id !== user?.id && member.lastReadAt)
+          .filter((member) => new Date(member.lastReadAt!).getTime() >= sentMs)
+          .sort((a, b) => new Date(b.lastReadAt!).getTime() - new Date(a.lastReadAt!).getTime())
+      : [];
+    const isSeen = readers.length > 0;
+    const isDelivered = mine && !message.deleted && !message.pending && !isSeen && Boolean(message.deliveredAt);
     let seenLabel: string | null = null;
-    if (mine && message.id === lastOutgoingMessageId && !message.deleted && !message.pending) {
-      const sentMs = new Date(message.createdAt).getTime();
-      const readers = conversation.members
-        .filter((member) => member.id !== user?.id && member.lastReadAt)
-        .filter((member) => new Date(member.lastReadAt!).getTime() >= sentMs)
-        .sort((a, b) => new Date(b.lastReadAt!).getTime() - new Date(a.lastReadAt!).getTime());
-      if (readers.length > 0 && readers[0].lastReadAt) {
-        seenLabel =
-          !isCrew || readers.length === 1
-            ? t('chat.seenAt', { time: formatClock(readers[0].lastReadAt) })
-            : t('chat.seenBy', { count: readers.length, time: formatClock(readers[0].lastReadAt) });
-      }
+    if (mine && message.id === lastOutgoingMessageId && isSeen && readers[0].lastReadAt) {
+      seenLabel =
+        !isCrew || readers.length === 1
+          ? t('chat.seenAt', { time: formatClock(readers[0].lastReadAt) })
+          : t('chat.seenBy', { count: readers.length, time: formatClock(readers[0].lastReadAt) });
     }
     renderedMessages.push(
       <MessageItem
@@ -1186,6 +1225,8 @@ export function ChatThreadPage() {
         avatarMediaId={av.mediaId}
         avatarKeyB64={av.keyB64}
         keyB64={conversation.keyB64}
+        isDelivered={isDelivered}
+        isSeen={isSeen}
         seenLabel={seenLabel}
         pickerOpen={pickerFor === message.id}
         reactionBusy={reactionBusy === message.id}
@@ -1259,6 +1300,11 @@ export function ChatThreadPage() {
             </div>
           </div>
           <div className="thread-actions">
+            {messagesQuery.isFetching ? (
+              <span className="icon-btn icon-btn-sm is-spinning" aria-label="Syncing messages" title="Syncing...">
+                <Icon name="refresh" size={14} />
+              </span>
+            ) : null}
             <span className="lock-chip">
               <Icon name="lock" size={13} /> {t('chat.encrypted')}
             </span>

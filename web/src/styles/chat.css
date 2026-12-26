@@ -1202,6 +1202,45 @@
   margin-bottom: 0.2rem;
 }
 
+.msg-stars {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+}
+
+.msg-stars > .gimp-icon + .gimp-icon {
+  margin-left: -3px;
+}
+
+.msg-stars-pending {
+  color: var(--ink-muted);
+  opacity: 0.65;
+}
+
+.msg-stars-sent {
+  color: var(--ink-muted);
+  opacity: 0.85;
+}
+
+.msg-stars-delivered {
+  color: var(--ink-soft);
+}
+
+.msg-stars-seen,
+.msg-seen-blue {
+  color: #5cd6ff;
+}
+
+@keyframes vesten-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.is-spinning .gimp-icon {
+  animation: vesten-spin 0.85s linear infinite;
+}
+
 .sticker-tray {
   padding: 0.65rem;
   margin-bottom: 0.45rem;
