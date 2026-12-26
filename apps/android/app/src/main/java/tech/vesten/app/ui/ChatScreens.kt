@@ -100,10 +100,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -238,10 +241,14 @@ fun ChatThreadScreen(
     onRetry: (MessageView) -> Unit = {},
     onSaveImage: (ByteArray, String) -> Unit = { _, _ -> },
     onSaveVideo: (ByteArray, String, String) -> Unit = { _, _, _ -> },
+    onDownloadFile: (String, String, String?) -> Unit = { _, _, _ -> },
     onEnsureMedia: (String) -> Unit = {},
     onLocalError: (String) -> Unit = {},
+    onLocalBanner: (String) -> Unit = {},
 ) {
     val ctx = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val conv = state.conversations.firstOrNull { it.id == conversationId }
     var draft by remember { mutableStateOf("") }
@@ -486,6 +493,35 @@ fun ChatThreadScreen(
                         }
                     }
                     OutlinedButton(onClick = { replyTarget = target; actionTarget = null }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_reply)) }
+                    val copyPayload = target.text.trim().ifBlank { target.mediaName.orEmpty() }
+                    if (copyPayload.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(copyPayload))
+                                onLocalBanner("Copied.")
+                                actionTarget = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Copy") }
+                    }
+                    extractMessageUrls(target.text).firstOrNull()?.let { firstUrl ->
+                        OutlinedButton(
+                            onClick = {
+                                runCatching { uriHandler.openUri(firstUrl) }
+                                    .onFailure { onLocalError("Could not open that link.") }
+                                actionTarget = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Open ${urlHostLabel(firstUrl)}") }
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(firstUrl))
+                                onLocalBanner("Link copied.")
+                                actionTarget = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Copy link") }
+                    }
                     if (target.mine && target.kind == "text") {
                         OutlinedButton(onClick = { editText = target.text; editTarget = target; actionTarget = null }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.action_edit)) }
                     }
@@ -669,7 +705,7 @@ fun ChatThreadScreen(
                                     }
                                     if (replied != null) {
                                         Text(
-                                            stringResource(R.string.chats_replying_to, replied.text.take(40)),
+                                            stringResource(R.string.chats_replying_to, replyPreviewSnippet(replied)),
                                             fontSize = 11.sp,
                                             color = if (msg.mine) outText.copy(alpha = 0.8f) else inText.copy(alpha = 0.72f),
                                         )
@@ -864,7 +900,62 @@ fun ChatThreadScreen(
                                             }
                                         }
                                     } else if (msg.mediaId != null) {
-                                        Text("${msg.mediaKind ?: "File"}: ${msg.mediaName ?: "attachment"}", fontSize = 13.sp, color = if (msg.mine) outText else inText)
+                                        val mid = msg.mediaId
+                                        val fileName = msg.mediaName ?: "attachment"
+                                        val sizeLabel = formatAttachmentBytes(msg.mediaSize)
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = Color.Black.copy(alpha = 0.2f),
+                                            modifier = Modifier
+                                                .widthIn(min = 200.dp, max = 250.dp)
+                                                .clickable(enabled = !msg.pending) {
+                                                    onDownloadFile(mid, fileName, msg.mediaMime)
+                                                },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(36.dp)
+                                                        .clip(CircleShape)
+                                                        .background((if (msg.mine) outText else accent).copy(alpha = 0.2f)),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    if (msg.pending) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(16.dp),
+                                                            strokeWidth = 2.dp,
+                                                            color = if (msg.mine) outText else accent,
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            Icons.Rounded.Download,
+                                                            contentDescription = "Download file",
+                                                            tint = if (msg.mine) outText else accent,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        fileName,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = if (msg.mine) outText else inText,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        if (msg.pending) "Uploading..." else "$sizeLabel | Tap to save",
+                                                        fontSize = 11.sp,
+                                                        color = (if (msg.mine) outText else inText).copy(alpha = 0.72f),
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                     if (msg.text.isNotBlank()) {
                                         val editedLabel = stringResource(R.string.home_edited)
@@ -877,6 +968,60 @@ fun ChatThreadScreen(
                                             fontSize = msgFontSp,
                                             lineHeight = (fontVal + 5).sp,
                                         )
+                                        val urls = remember(msg.text) { extractMessageUrls(msg.text) }
+                                        if (urls.isNotEmpty()) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                urls.forEach { url ->
+                                                    val host = urlHostLabel(url)
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(16.dp),
+                                                            color = Color.Black.copy(alpha = 0.2f),
+                                                            modifier = Modifier.clickable {
+                                                                runCatching { uriHandler.openUri(url) }
+                                                                    .onFailure { onLocalError("Could not open that link.") }
+                                                            },
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                            ) {
+                                                                Icon(
+                                                                    Icons.Outlined.Link,
+                                                                    contentDescription = null,
+                                                                    tint = if (msg.mine) outText else accent,
+                                                                    modifier = Modifier.size(13.dp),
+                                                                )
+                                                                Text(
+                                                                    "Open $host",
+                                                                    fontSize = 11.sp,
+                                                                    fontWeight = FontWeight.Medium,
+                                                                    color = if (msg.mine) outText else accent,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                )
+                                                            }
+                                                        }
+                                                        Surface(
+                                                            shape = RoundedCornerShape(16.dp),
+                                                            color = Color.Black.copy(alpha = 0.14f),
+                                                            modifier = Modifier.clickable {
+                                                                clipboard.setText(AnnotatedString(url))
+                                                                onLocalBanner("Link copied.")
+                                                            },
+                                                        ) {
+                                                            Text(
+                                                                "Copy link",
+                                                                fontSize = 10.sp,
+                                                                color = (if (msg.mine) outText else inText).copy(alpha = 0.85f),
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -963,7 +1108,7 @@ fun ChatThreadScreen(
         }
         replyTarget?.let { r ->
             Row(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.chats_replying_to, r.text.take(40)), fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(stringResource(R.string.chats_replying_to, replyPreviewSnippet(r)), fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 IconButton(onClick = { replyTarget = null }, modifier = Modifier.size(24.dp)) { Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.action_cancel), modifier = Modifier.size(16.dp)) }
             }
         }
@@ -1054,6 +1199,55 @@ fun ChatThreadScreen(
             }
         }
     }
+}
+
+private val messageUrlRegex = Regex("""((?:https?://|www\.)\S+)""", RegexOption.IGNORE_CASE)
+
+private fun extractMessageUrls(text: String): List<String> {
+    if (text.isBlank()) return emptyList()
+    val seen = LinkedHashSet<String>()
+    for (match in messageUrlRegex.findAll(text)) {
+        val trimmed = match.value.trimEnd('.', ',', '!', '?', ')', ']', ';', ':')
+        val normalized = if (trimmed.startsWith("www.", ignoreCase = true)) "https://$trimmed" else trimmed
+        val lower = normalized.lowercase()
+        if (lower.startsWith("https://") || lower.startsWith("http://")) {
+            seen.add(normalized)
+            if (seen.size >= 3) break
+        }
+    }
+    return seen.toList()
+}
+
+private fun urlHostLabel(url: String): String =
+    url.removePrefix("https://")
+        .removePrefix("http://")
+        .substringBefore('/')
+        .substringBefore('?')
+        .removePrefix("www.")
+        .ifBlank { "link" }
+
+private fun formatAttachmentBytes(bytes: Long?): String {
+    if (bytes == null || bytes <= 0L) return "Encrypted file"
+    return when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> String.format("%.1f KB", bytes / 1024.0)
+        else -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+    }
+}
+
+private fun replyPreviewSnippet(msg: MessageView): String {
+    val clean = msg.text.trim()
+    if (clean.isNotEmpty()) return clean.take(40)
+    if (msg.mediaId != null) {
+        return when (msg.mediaKind) {
+            "image" -> "Photo"
+            "video" -> "Video"
+            "voice", "audio" -> "Voice note"
+            "sticker" -> "Sticker"
+            else -> msg.mediaName ?: "File"
+        }
+    }
+    return "Message"
 }
 
 @Composable

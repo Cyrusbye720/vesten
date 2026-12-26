@@ -207,27 +207,29 @@ class ChatCache(context: Context) {
         friends: List<FriendView> = emptyList(),
     ) {
         if (userId.isBlank()) return
-        runCatching {
-            rootDir.mkdirs()
-            val trimmedMessages = messagesByConv.mapValues { (_, list) ->
-                list.takeLast(maxMessagesPerConversation).map { it.toCached() }
-            }
-            val payload = ChatCachePayload(
-                displayName = displayName,
-                bio = bio,
-                status = status,
-                friends = friends.map { it.toCached() },
-                conversations = conversations.map { it.toCached() },
-                messagesByConv = trimmedMessages,
-                moments = moments.take(maxMoments).map { it.toCached() },
-                outbox = outbox,
-            )
-            val target = userFile(userId)
-            val tmp = File(rootDir, "${target.name}.tmp")
-            tmp.writeText(json.encodeToString(payload))
-            if (!tmp.renameTo(target)) {
-                target.writeText(tmp.readText())
-                tmp.delete()
+        synchronized(this) {
+            runCatching {
+                rootDir.mkdirs()
+                val trimmedMessages = messagesByConv.mapValues { (_, list) ->
+                    list.takeLast(maxMessagesPerConversation).map { it.toCached() }
+                }
+                val payload = ChatCachePayload(
+                    displayName = displayName,
+                    bio = bio,
+                    status = status,
+                    friends = friends.map { it.toCached() },
+                    conversations = conversations.map { it.toCached() },
+                    messagesByConv = trimmedMessages,
+                    moments = moments.take(maxMoments).map { it.toCached() },
+                    outbox = outbox,
+                )
+                val target = userFile(userId)
+                val tmp = File(rootDir, "${target.name}.tmp")
+                tmp.writeText(json.encodeToString(payload))
+                if (!tmp.renameTo(target)) {
+                    target.writeText(tmp.readText())
+                    tmp.delete()
+                }
             }
         }
     }

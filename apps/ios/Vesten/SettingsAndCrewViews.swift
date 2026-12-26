@@ -222,14 +222,56 @@ struct AccountSettingsView: View {
                 if let verified = vm.emailStatus?.verifiedEmail {
                     Text("Verified: \(verified)")
                     Button("Remove email", role: .destructive) { Task { await vm.removeEmail() } }
+                        .disabled(vm.emailBusy)
                 } else {
+                    if !vm.stepUpActive {
+                        Text("Confirm your password in Security above before sending a code.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     if let pending = vm.emailStatus?.pendingEmail {
                         Text("Pending: \(pending)").font(.caption)
                         TextField("6 digit code", text: $emailCode).keyboardType(.numberPad)
-                        Button("Verify code") { let c = emailCode; emailCode = ""; Task { await vm.verifyEmailCode(c) } }
+                        Button {
+                            let c = emailCode
+                            Task {
+                                if await vm.verifyEmailCode(c) {
+                                    emailCode = ""
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if vm.emailBusy { ProgressView().scaleEffect(0.8) }
+                                Text(vm.emailBusy ? "Verifying..." : "Verify code")
+                            }
+                        }
+                        .disabled(vm.emailBusy)
                     }
-                    TextField("Email address", text: $emailDraft).textInputAutocapitalization(.never).keyboardType(.emailAddress)
-                    Button("Send verification code") { let a = emailDraft; emailDraft = ""; Task { await vm.addEmail(a) } }
+                    TextField("Email address", text: $emailDraft)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.emailAddress)
+                        .onChange(of: emailDraft) { _ in vm.emailError = nil }
+                    Button {
+                        let a = emailDraft
+                        Task {
+                            if await vm.addEmail(a) {
+                                emailDraft = ""
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if vm.emailBusy { ProgressView().scaleEffect(0.8) }
+                            Text(vm.emailBusy ? "Sending..." : "Send verification code")
+                        }
+                    }
+                    .disabled(vm.emailBusy)
+                }
+                if let err = vm.emailError, !err.isEmpty {
+                    Text(err).font(.caption).foregroundStyle(FrostTheme.crimson)
+                }
+                if let note = vm.emailNotice, !note.isEmpty {
+                    Text(note).font(.caption).foregroundStyle(FrostTheme.sapphireSoft)
                 }
             }
             Section(i18n.tf("settings.sessions", vm.sessions.count)) {

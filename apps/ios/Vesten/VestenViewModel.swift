@@ -40,6 +40,9 @@ final class VestenViewModel: ObservableObject {
     @Published var sessions: [SessionItemDTO] = []
     @Published var securityEvents: [SecurityEventDTO] = []
     @Published var emailStatus: EmailStatusDTO?
+    @Published var emailBusy = false
+    @Published var emailError: String?
+    @Published var emailNotice: String?
     @Published var crewInvites: [CrewInviteItemDTO] = []
     @Published var latestInviteLink: String?
     @Published var invitePreview: CrewInvitePreviewDTO?
@@ -718,6 +721,7 @@ final class VestenViewModel: ObservableObject {
             mediaId: p?.mediaId,
             mediaName: p?.mediaName,
             mediaKind: p?.mediaKind,
+            mediaSize: p?.mediaSize.map { Int64(clamping: $0) },
             createdAt: m.createdAt,
             deliveredAt: m.deliveredAt,
             editedAt: m.editedAt,
@@ -818,6 +822,7 @@ final class VestenViewModel: ObservableObject {
             mediaId: tempMediaId,
             mediaName: name,
             mediaKind: kind,
+            mediaSize: Int64(payloadData.count),
             createdAt: DateFormatting.isoNow(),
             editedAt: nil,
             deleted: false,
@@ -1181,9 +1186,77 @@ final class VestenViewModel: ObservableObject {
             recoveryCodes = kit.codes
         }
     }
-    func addEmail(_ address: String) async { try? await api.addEmail(address: address); await loadAccountSecurityData() }
-    func verifyEmailCode(_ code: String) async { try? await api.verifyEmailCode(code: code); await loadAccountSecurityData() }
-    func removeEmail() async { try? await api.removeEmail(); await loadAccountSecurityData() }
+    func addEmail(_ address: String) async -> Bool {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard stepUpActive else {
+            emailError = "Confirm your password in Security above before adding an email."
+            emailNotice = nil
+            return false
+        }
+        guard !trimmed.isEmpty, trimmed.contains("@"), trimmed.contains(".") else {
+            emailError = "Enter a valid email address."
+            emailNotice = nil
+            return false
+        }
+        emailBusy = true
+        emailError = nil
+        emailNotice = nil
+        defer { emailBusy = false }
+        do {
+            try await api.addEmail(address: trimmed)
+            emailNotice = "Verification code sent. Check your inbox."
+            banner = "Verification code sent."
+            await loadAccountSecurityData()
+            return true
+        } catch {
+            emailError = error.localizedDescription
+            self.errorMessage = error.localizedDescription
+            return false
+        }
+    }
+    func verifyEmailCode(_ code: String) async -> Bool {
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count == 6, trimmed.allSatisfy(\.isNumber) else {
+            emailError = "Enter the 6 digit code from your email."
+            emailNotice = nil
+            return false
+        }
+        emailBusy = true
+        emailError = nil
+        emailNotice = nil
+        defer { emailBusy = false }
+        do {
+            try await api.verifyEmailCode(code: trimmed)
+            emailNotice = "Email verified."
+            banner = "Email verified."
+            await loadAccountSecurityData()
+            return true
+        } catch {
+            emailError = error.localizedDescription
+            self.errorMessage = error.localizedDescription
+            return false
+        }
+    }
+    func removeEmail() async {
+        guard stepUpActive else {
+            emailError = "Confirm your password in Security above before removing your email."
+            emailNotice = nil
+            return
+        }
+        emailBusy = true
+        emailError = nil
+        emailNotice = nil
+        defer { emailBusy = false }
+        do {
+            try await api.removeEmail()
+            emailNotice = "Email removed."
+            banner = "Email removed."
+            await loadAccountSecurityData()
+        } catch {
+            emailError = error.localizedDescription
+            self.errorMessage = error.localizedDescription
+        }
+    }
     func revokeSession(_ id: String) async { try? await api.revokeSession(id: id); await loadAccountSecurityData() }
     func revokeOtherSessions() async { try? await api.revokeOtherSessions(); await loadAccountSecurityData() }
     func exportAccountData() async -> String? { try? await api.exportData() }
@@ -1315,7 +1388,7 @@ final class VestenViewModel: ObservableObject {
     }
 
     func checkForUpdates() async {
-        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.7.7") {
+        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.7.8") {
             updateAvailable = info
             let key = "vesten_last_notified_update"
             if UserDefaults.standard.string(forKey: key) != ver {

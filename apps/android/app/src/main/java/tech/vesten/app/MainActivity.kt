@@ -515,6 +515,11 @@ private fun VestenRoot(
             }
             composable("thread/{cid}", arguments = listOf(navArgument("cid") { type = NavType.StringType })) { back ->
                 val cid = back.arguments?.getString("cid").orEmpty()
+                LaunchedEffect(cid) {
+                    if (state.activeConversationId != cid) {
+                        vm.openConversation(cid)
+                    }
+                }
                 DisposableEffect(cid) {
                     onDispose {
                         vm.clearActiveConversation(cid)
@@ -539,8 +544,10 @@ private fun VestenRoot(
                     onRetry = { msg -> vm.retryMessage(cid, msg) },
                     onSaveImage = vm::saveImageToGallery,
                     onSaveVideo = vm::saveVideoToGallery,
+                    onDownloadFile = { mid, name, mime -> vm.downloadAndSaveFile(cid, mid, name, mime) },
                     onEnsureMedia = { mediaId -> vm.ensureMediaLoaded(cid, mediaId) },
                     onLocalError = vm::showLocalError,
+                    onLocalBanner = vm::showLocalBanner,
                 )
             }
             composable("chat-info/{cid}", arguments = listOf(navArgument("cid") { type = NavType.StringType })) { back ->

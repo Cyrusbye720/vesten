@@ -34,6 +34,74 @@ private func writeTempMediaFile(mediaId: String, data: Data, mediaName: String?,
     return url
 }
 
+private func writeNamedTempFile(data: Data, mediaName: String?, fallbackName: String) -> URL? {
+    let rawName = ((mediaName ?? fallbackName) as NSString).lastPathComponent
+    let cleaned = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let fileName = cleaned.isEmpty ? fallbackName : cleaned
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vesten_dl_\(UUID().uuidString)", isDirectory: true)
+    do {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(fileName)
+        try data.write(to: url, options: .atomic)
+        return url
+    } catch {
+        return nil
+    }
+}
+
+private func formatByteCount(_ bytes: Int64?) -> String {
+    guard let bytes, bytes > 0 else { return "Encrypted file" }
+    if bytes < 1024 { return "\(bytes) B" }
+    if bytes < 1024 * 1024 { return String(format: "%.1f KB", Double(bytes) / 1024.0) }
+    return String(format: "%.1f MB", Double(bytes) / (1024.0 * 1024.0))
+}
+
+private func replyPreviewText(for msg: MessageView) -> String {
+    let trimmed = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmed.isEmpty { return String(trimmed.prefix(40)) }
+    if msg.mediaId != nil {
+        switch msg.mediaKind {
+        case "image": return "Photo"
+        case "video": return "Video"
+        case "voice", "audio": return "Voice note"
+        case "sticker": return "Sticker"
+        default: return msg.mediaName ?? "File"
+        }
+    }
+    return "Message"
+}
+
+private func extractMessageLinks(from text: String) -> [(url: URL, host: String)] {
+    guard !text.isEmpty,
+          let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
+        return []
+    }
+    let nsText = text as NSString
+    let matches = detector.matches(in: text, options: [], range: NSRange(location: 0, length: nsText.length))
+    var seen = Set<String>()
+    var results: [(url: URL, host: String)] = []
+    for match in matches {
+        guard let url = match.url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else { continue }
+        let abs = url.absoluteString
+        if seen.contains(abs) { continue }
+        seen.insert(abs)
+        let host = (url.host ?? abs).replacingOccurrences(of: "www.", with: "")
+        results.append((url: url, host: host))
+        if results.count >= 3 { break }
+    }
+    return results
+}
+
+private struct ActivityShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
 struct StarReceiptView: View {
     let sendState: MessageSendState
     let delivered: Bool
@@ -238,6 +306,8 @@ struct ChatThreadView: View {
     @State private var viewingPhoto: IdentifiableImageData?
     @State private var viewingVideo: IdentifiableURL?
     @State private var loadingVideoId: String?
+    @State private var sharingFile: IdentifiableURL?
+    @State private var loadingFileId: String?
     @StateObject private var voiceRecorder = VoiceNoteRecorder()
 
     private var liveConv: ConversationView {
@@ -299,7 +369,7 @@ struct ChatThreadView: View {
                                                     .buttonStyle(.plain)
                                                 }
                                                 if let replied {
-                                                    Text(i18n.tf("chat.replyPrefix", String(replied.text.prefix(40))))
+                                                    Text(i18n.tf("chat.replyPrefix", replyPreviewText(for: replied)))
                                                         .font(.caption2)
                                                         .foregroundStyle(msg.mine ? .white.opacity(0.75) : .secondary)
                                                 }
@@ -399,12 +469,90 @@ struct ChatThreadView: View {
                                                         .padding(.horizontal, 4)
                                                     }
                                                     .buttonStyle(.plain)
+                                                } else if let mid = msg.mediaId, msg.mediaKind != "sticker" {
+                                                    let fileName = msg.mediaName ?? "attachment"
+                                                    Button {
+                                                        guard msg.sendState != .sending else { return }
+                                                        if let data = vm.mediaCache[mid],
+                                                           let fileURL = writeNamedTempFile(data: data, mediaName: fileName, fallbackName: "attachment") {
+                                                            sharingFile = IdentifiableURL(id: mid, url: fileURL)
+                                                        } else {
+                                                            loadingFileId = mid
+                                                            Task {
+                                                                await vm.ensureMediaLoaded(conv: current, mediaId: mid)
+                                                                if let data = vm.mediaCache[mid],
+                                                                   let fileURL = writeNamedTempFile(data: data, mediaName: fileName, fallbackName: "attachment") {
+                                                                    sharingFile = IdentifiableURL(id: mid, url: fileURL)
+                                                                } else {
+                                                                    vm.errorMessage = "Could not download file right now."
+                                                                }
+                                                                loadingFileId = nil
+                                                            }
+                                                        }
+                                                    } label: {
+                                                        HStack(spacing: 10) {
+                                                            if msg.sendState == .sending || loadingFileId == mid {
+                                                                ProgressView().tint(msg.mine ? .white : FrostTheme.sapphireSoft)
+                                                            } else {
+                                                                Image(systemName: "arrow.down.doc.fill")
+                                                                    .font(.title3)
+                                                                    .foregroundStyle(msg.mine ? .white : FrostTheme.sapphireSoft)
+                                                            }
+                                                            VStack(alignment: .leading, spacing: 2) {
+                                                                Text(fileName)
+                                                                    .font(.subheadline.weight(.medium))
+                                                                    .foregroundStyle(msg.mine ? .white : .primary)
+                                                                    .lineLimit(1)
+                                                                Text(loadingFileId == mid ? "Downloading..." : "\(formatByteCount(msg.mediaSize)) | Tap to save")
+                                                                    .font(.caption2)
+                                                                    .foregroundStyle(msg.mine ? .white.opacity(0.75) : .secondary)
+                                                            }
+                                                        }
+                                                        .padding(.vertical, 6)
+                                                        .padding(.horizontal, 4)
+                                                    }
+                                                    .buttonStyle(.plain)
                                                 }
                                                 if !msg.text.isEmpty {
                                                     let suffix = msg.editedAt != nil ? " (\(i18n.string(for: "home.edited")))" : ""
                                                     Text("\(msg.text)\(suffix)")
                                                         .font(.system(size: bubbleFontSize))
                                                         .foregroundStyle(msg.mine ? .white : .primary)
+                                                    let links = extractMessageLinks(from: msg.text)
+                                                    if !links.isEmpty {
+                                                        VStack(alignment: .leading, spacing: 4) {
+                                                            ForEach(links, id: \.url.absoluteString) { link in
+                                                                HStack(spacing: 6) {
+                                                                    Button {
+                                                                        UIApplication.shared.open(link.url)
+                                                                    } label: {
+                                                                        HStack(spacing: 4) {
+                                                                            Image(systemName: "link")
+                                                                            Text("Open \(link.host)")
+                                                                        }
+                                                                        .font(.caption2.weight(.medium))
+                                                                        .foregroundStyle(msg.mine ? .white : FrostTheme.sapphireSoft)
+                                                                        .padding(.horizontal, 8)
+                                                                        .padding(.vertical, 4)
+                                                                        .background(Color.black.opacity(0.22), in: Capsule())
+                                                                    }
+                                                                    .buttonStyle(.plain)
+                                                                    Button {
+                                                                        UIPasteboard.general.string = link.url.absoluteString
+                                                                        vm.banner = "Link copied."
+                                                                    } label: {
+                                                                        Text("Copy link")
+                                                                            .font(.caption2)
+                                                                            .foregroundStyle(msg.mine ? .white.opacity(0.85) : .secondary)
+                                                                            .padding(.horizontal, 7)
+                                                                            .padding(.vertical, 4)
+                                                                            .background(Color.black.opacity(0.16), in: Capsule())
+                                                                    }
+                                                                    .buttonStyle(.plain)
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                             .padding(.horizontal, 12)
@@ -419,6 +567,24 @@ struct ChatThreadView: View {
                                                     Button(emoji) { Task { await vm.toggleReaction(conv: current, message: msg, emoji: emoji) } }
                                                 }
                                                 Button(i18n.string(for: "chat.reply")) { replyTarget = msg }
+                                                let copyValue = msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                                    ? (msg.mediaName ?? "")
+                                                    : msg.text
+                                                if !copyValue.isEmpty {
+                                                    Button("Copy") {
+                                                        UIPasteboard.general.string = copyValue
+                                                        vm.banner = "Copied."
+                                                    }
+                                                }
+                                                if let firstLink = extractMessageLinks(from: msg.text).first {
+                                                    Button("Open \(firstLink.host)") {
+                                                        UIApplication.shared.open(firstLink.url)
+                                                    }
+                                                    Button("Copy link") {
+                                                        UIPasteboard.general.string = firstLink.url.absoluteString
+                                                        vm.banner = "Link copied."
+                                                    }
+                                                }
                                                 if msg.mine && msg.kind == "text" && msg.sendState == .sent {
                                                     Button(i18n.string(for: "common.edit")) { editText = msg.text; editTarget = msg }
                                                 }
@@ -489,7 +655,7 @@ struct ChatThreadView: View {
 
                 if let r = replyTarget {
                     HStack {
-                        Text(i18n.tf("chat.replyingTo", String(r.text.prefix(40))))
+                        Text(i18n.tf("chat.replyingTo", replyPreviewText(for: r)))
                             .font(.caption)
                             .lineLimit(1)
                         Spacer()
@@ -732,6 +898,9 @@ struct ChatThreadView: View {
         }
         .fullScreenCover(item: $viewingVideo) { item in
             VestenVideoPlayerSheet(url: item.url)
+        }
+        .sheet(item: $sharingFile) { item in
+            ActivityShareSheet(url: item.url)
         }
     }
 }

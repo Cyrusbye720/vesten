@@ -384,6 +384,7 @@ struct MessageView: Identifiable, Equatable, Codable {
     var mediaId: String?
     let mediaName: String?
     let mediaKind: String?
+    var mediaSize: Int64? = nil
     var createdAt: String
     var deliveredAt: String? = nil
     var editedAt: String?

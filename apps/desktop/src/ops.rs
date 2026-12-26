@@ -617,6 +617,7 @@ pub fn decode_single_message(
         media_id: payload.as_ref().and_then(|p| p.media_id.clone()),
         media_name: payload.as_ref().and_then(|p| p.media_name.clone()),
         media_kind: payload.as_ref().and_then(|p| p.media_kind.clone()),
+        media_size: payload.as_ref().and_then(|p| p.media_size),
         edited: m.edited_at.is_some(),
         deleted: m.deleted,
         pending: false,

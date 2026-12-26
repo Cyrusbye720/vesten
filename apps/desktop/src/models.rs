@@ -103,6 +103,8 @@ pub struct MessageVm {
     pub media_id: Option<String>,
     pub media_name: Option<String>,
     pub media_kind: Option<String>,
+    #[serde(default)]
+    pub media_size: Option<u64>,
     pub edited: bool,
     pub deleted: bool,
     pub pending: bool,

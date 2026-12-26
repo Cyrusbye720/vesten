@@ -82,6 +82,75 @@ fn load_window_icon() -> Option<iced::window::Icon> {
     iced::window::icon::from_rgba(img.into_raw(), w, h).ok()
 }
 
+fn normalize_http_url(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_end_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ')' | ']' | ';'));
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        Some(trimmed.to_string())
+    } else if lower.starts_with("www.") {
+        Some(format!("https://{trimmed}"))
+    } else {
+        None
+    }
+}
+
+fn extract_message_urls(text: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for word in text.split_whitespace() {
+        if let Some(url) = normalize_http_url(word) {
+            if seen.insert(url.clone()) {
+                out.push(url);
+                if out.len() >= 3 {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_executable_filename(name: &str) -> bool {
+    let ext = std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "exe" | "msi" | "bat" | "cmd" | "ps1" | "com" | "scr" | "sh" | "appimage" | "dmg" | "pkg" | "deb" | "rpm"
+    )
+}
+
+fn format_file_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn message_preview_snippet(msg: &MessageVm) -> String {
+    let trimmed = msg.text.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    if msg.media_id.is_some() {
+        return match msg.media_kind.as_deref() {
+            Some("image") => "Photo".to_string(),
+            Some("video") => "Video".to_string(),
+            Some("voice") | Some("audio") => "Voice note".to_string(),
+            Some("sticker") => "Sticker".to_string(),
+            _ => msg.media_name.clone().unwrap_or_else(|| "File".to_string()),
+        };
+    }
+    "Message".to_string()
+}
+
 #[derive(Debug, Clone)]
 enum Message {
     AuthTab(usize),
@@ -238,7 +307,9 @@ enum Message {
     EmailDraft(String),
     EmailCodeDraft(String),
     SubmitAddEmail,
+    EmailAdded(Result<String, String>),
     SubmitVerifyEmail,
+    EmailVerified(Result<String, String>),
     SubmitRemoveEmail,
     RevokeSession(String),
     RevokeOthers,
@@ -261,8 +332,10 @@ enum Message {
     SwitchAccount(String),
     RemoveSavedAccount(String),
     OpenUrl(String),
+    CopyText(String, String),
     OpenMediaExternal(String, String, String),
     SaveImage(String, String, String),
+    SaveFile(String, String, String),
     RetryMessage(String, MessageVm),
     PickAndSendSticker(String),
     SetDisappearTimer(String, u32),
@@ -369,6 +442,9 @@ struct VestenDesktop {
     new_pass_draft: String,
     email_draft: String,
     email_code_draft: String,
+    email_busy: bool,
+    email_error: Option<String>,
+    email_notice: Option<String>,
     delete_confirm: String,
     update_info: Option<UpdateInfo>,
     update_downloading: bool,
@@ -545,6 +621,9 @@ impl VestenDesktop {
             new_pass_draft: String::new(),
             email_draft: String::new(),
             email_code_draft: String::new(),
+            email_busy: false,
+            email_error: None,
+            email_notice: None,
             delete_confirm: String::new(),
             update_info: None,
             update_downloading: false,
@@ -2050,6 +2129,7 @@ impl VestenDesktop {
                     media_id: (att.kind == "image").then(|| temp_id.clone()),
                     media_name: Some(att.name.clone()),
                     media_kind: Some(att.kind.clone()),
+                    media_size: Some(att.bytes.len() as u64),
                     edited: false,
                     deleted: false,
                     pending: true,
@@ -2158,6 +2238,7 @@ impl VestenDesktop {
                     media_id: None,
                     media_name: None,
                     media_kind: None,
+                    media_size: None,
                     edited: false,
                     deleted: false,
                     pending: true,
@@ -3410,9 +3491,53 @@ impl VestenDesktop {
                 self.saved_accounts = store::load_prefs().saved_accounts;
             }
             Message::OpenUrl(url) => {
-                if url.starts_with("https://") || url.starts_with("http://") {
-                    let _ = open::that(url);
+                if let Some(normalized) = normalize_http_url(&url) {
+                    let _ = open::that(normalized);
                 }
+            }
+            Message::CopyText(value, notice) => {
+                if !value.is_empty() {
+                    self.notice = Some(notice);
+                    return iced::clipboard::write(value);
+                }
+            }
+            Message::SaveFile(cid, mid, name) => {
+                let Some(meta) = self.session.clone() else {
+                    return Task::none();
+                };
+                let conv_opt = self.snap.conversations.iter().find(|c| c.id == cid).cloned();
+                let cached_bytes = self.media_bytes.get(&mid).cloned();
+                let origin = self.origin.clone();
+                let safe_name = std::path::Path::new(&name)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("vesten-file")
+                    .to_string();
+                return Task::perform(
+                    async move {
+                        let bytes = if let Some(raw) = cached_bytes {
+                            raw
+                        } else {
+                            let conv = conv_opt.ok_or_else(|| "Conversation unavailable.".to_string())?;
+                            let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
+                            api.set_token(Some(meta.token));
+                            let enc = api.download_media(&mid).await.map_err(|e| e.to_string())?;
+                            vesten_core::crypto::decrypt_blob(&conv.key_b64, &enc)
+                                .map_err(|e| e.to_string())?
+                        };
+                        let mut dialog = rfd::AsyncFileDialog::new().set_file_name(&safe_name);
+                        if let Some(dl) = dirs::download_dir() {
+                            dialog = dialog.set_directory(dl);
+                        }
+                        let Some(dest) = dialog.save_file().await else {
+                            return Ok(String::new());
+                        };
+                        std::fs::write(dest.path(), &bytes).map_err(|e| e.to_string())?;
+                        Ok(format!("Saved {safe_name}."))
+                    },
+                    Message::ActionDone,
+                );
             }
             Message::SaveImage(cid, mid, name) => {
                 let Some(meta) = self.session.clone() else {
@@ -3904,32 +4029,77 @@ impl VestenDesktop {
                     self.error = Some(e);
                 }
             },
-            Message::EmailDraft(v) => self.email_draft = v,
-            Message::EmailCodeDraft(v) => self.email_code_draft = v,
+            Message::EmailDraft(v) => {
+                self.email_draft = v;
+                self.email_error = None;
+            }
+            Message::EmailCodeDraft(v) => {
+                self.email_code_draft = v;
+                self.email_error = None;
+            }
             Message::SubmitAddEmail => {
+                if self.email_busy {
+                    return Task::none();
+                }
                 let Some(meta) = self.session.clone() else {
                     return Task::none();
                 };
+                if !self.snap.step_up {
+                    self.email_error = Some("Confirm your password in Security above before adding an email.".to_string());
+                    self.email_notice = None;
+                    return Task::none();
+                }
                 let addr = self.email_draft.trim().to_string();
+                if addr.is_empty() || !addr.contains('@') || !addr.contains('.') {
+                    self.email_error = Some("Enter a valid email address.".to_string());
+                    self.email_notice = None;
+                    return Task::none();
+                }
                 let origin = self.origin.clone();
-                self.email_draft.clear();
+                self.email_busy = true;
+                self.email_error = None;
+                self.email_notice = None;
                 return Task::perform(
                     async move {
                         let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
                         api.set_token(Some(meta.token));
                         api.add_email(&addr).await.map_err(|e| e.to_string())?;
-                        Ok("Verification code sent.".to_string())
+                        Ok("Verification code sent. Check your inbox.".to_string())
                     },
-                    Message::ActionDone,
+                    Message::EmailAdded,
                 );
             }
+            Message::EmailAdded(res) => {
+                self.email_busy = false;
+                match res {
+                    Ok(msg) => {
+                        self.email_draft.clear();
+                        self.email_notice = Some(msg.clone());
+                        self.notice = Some(msg);
+                        return self.load_security_task();
+                    }
+                    Err(e) => {
+                        self.email_error = Some(e);
+                    }
+                }
+            }
             Message::SubmitVerifyEmail => {
+                if self.email_busy {
+                    return Task::none();
+                }
                 let Some(meta) = self.session.clone() else {
                     return Task::none();
                 };
                 let code = self.email_code_draft.trim().to_string();
+                if code.len() != 6 || !code.chars().all(|c| c.is_ascii_digit()) {
+                    self.email_error = Some("Enter the 6 digit code from your email.".to_string());
+                    self.email_notice = None;
+                    return Task::none();
+                }
                 let origin = self.origin.clone();
-                self.email_code_draft.clear();
+                self.email_busy = true;
+                self.email_error = None;
+                self.email_notice = None;
                 return Task::perform(
                     async move {
                         let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
@@ -3939,8 +4109,22 @@ impl VestenDesktop {
                             .map_err(|e| e.to_string())?;
                         Ok("Email verified.".to_string())
                     },
-                    Message::ActionDone,
+                    Message::EmailVerified,
                 );
+            }
+            Message::EmailVerified(res) => {
+                self.email_busy = false;
+                match res {
+                    Ok(msg) => {
+                        self.email_code_draft.clear();
+                        self.email_notice = Some(msg.clone());
+                        self.notice = Some(msg);
+                        return self.load_security_task();
+                    }
+                    Err(e) => {
+                        self.email_error = Some(e);
+                    }
+                }
             }
             Message::SubmitRemoveEmail => {
                 let Some(meta) = self.session.clone() else {
@@ -6155,7 +6339,7 @@ impl VestenDesktop {
             }
             if let Some(rid) = &m.reply_to_id {
                 if let Some(orig) = self.messages.iter().find(|x| &x.id == rid) {
-                    let quote: String = orig.text.chars().take(48).collect();
+                    let quote: String = message_preview_snippet(orig).chars().take(48).collect();
                     inner = inner.push(
                         container(text(format!("> {quote}")).size(11).color(theme::muted()))
                             .padding([3, 8])
@@ -6262,43 +6446,116 @@ impl VestenDesktop {
                 } else {
                     let is_video = kind_str == "video";
                     let is_voice = kind_str == "voice" || kind_str == "audio";
-                    let label = if m.pending && is_video {
-                        "Uploading video...".to_string()
-                    } else if m.pending && is_voice {
-                        "Sending voice note...".to_string()
-                    } else if is_video {
-                        format!("Play video: {name_val}")
-                    } else if is_voice {
-                        "Play voice note".to_string()
-                    } else {
-                        format!("{kind_str}: {name_val}")
-                    };
-                    let icon = if m.pending {
-                        Icon::Refresh
-                    } else if is_video || is_voice {
-                        Icon::Play
-                    } else {
-                        Icon::Download
-                    };
-                    inner = inner.push(
-                        button(
-                            row![
-                                icons::render(icon, 13.0, theme::accent()),
-                                text(label).size(12).color(theme::accent()),
-                            ]
-                            .spacing(7)
-                            .align_y(Alignment::Center),
-                        )
-                        .on_press_maybe((!m.pending).then(|| {
-                            Message::OpenMediaExternal(
-                                cid.to_string(),
-                                mid.clone(),
-                                name_val,
+                    if is_video || is_voice {
+                        let label = if m.pending && is_video {
+                            "Uploading video...".to_string()
+                        } else if m.pending && is_voice {
+                            "Sending voice note...".to_string()
+                        } else if is_video {
+                            format!("Play video: {name_val}")
+                        } else {
+                            "Play voice note".to_string()
+                        };
+                        let icon = if m.pending { Icon::Refresh } else { Icon::Play };
+                        let mut media_row = row![
+                            button(
+                                row![
+                                    icons::render(icon, 13.0, theme::accent()),
+                                    text(label).size(12).color(theme::accent()),
+                                ]
+                                .spacing(7)
+                                .align_y(Alignment::Center),
                             )
-                        }))
-                        .style(theme::soft_button)
-                        .padding([8, 12]),
-                    );
+                            .on_press_maybe((!m.pending).then(|| {
+                                Message::OpenMediaExternal(
+                                    cid.to_string(),
+                                    mid.clone(),
+                                    name_val.clone(),
+                                )
+                            }))
+                            .style(theme::soft_button)
+                            .padding([8, 12]),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center);
+                        if !m.pending && is_video {
+                            media_row = media_row.push(
+                                button(
+                                    row![
+                                        icons::render(Icon::Download, 12.0, theme::ink()),
+                                        text("Save").size(11).color(theme::ink()),
+                                    ]
+                                    .spacing(4)
+                                    .align_y(Alignment::Center),
+                                )
+                                .on_press(Message::SaveFile(
+                                    cid.to_string(),
+                                    mid.clone(),
+                                    name_val,
+                                ))
+                                .style(theme::soft_button)
+                                .padding([8, 10]),
+                            );
+                        }
+                        inner = inner.push(media_row);
+                    } else {
+                        let size_text = m
+                            .media_size
+                            .filter(|s| *s > 0)
+                            .map(format_file_bytes)
+                            .unwrap_or_else(|| "Encrypted file".to_string());
+                        let mut file_actions = row![
+                            button(
+                                row![
+                                    icons::render(Icon::Download, 12.0, Color::WHITE),
+                                    text(if m.pending { "Uploading..." } else { "Download" })
+                                        .size(11)
+                                        .color(Color::WHITE),
+                                ]
+                                .spacing(5)
+                                .align_y(Alignment::Center),
+                            )
+                            .on_press_maybe((!m.pending).then(|| {
+                                Message::SaveFile(cid.to_string(), mid.clone(), name_val.clone())
+                            }))
+                            .style(theme::primary_button)
+                            .padding([6, 12]),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center);
+                        if !m.pending && !is_executable_filename(&name_val) {
+                            file_actions = file_actions.push(
+                                button(text("Open").size(11).color(theme::ink()))
+                                    .on_press(Message::OpenMediaExternal(
+                                        cid.to_string(),
+                                        mid.clone(),
+                                        name_val.clone(),
+                                    ))
+                                    .style(theme::soft_button)
+                                    .padding([6, 10]),
+                            );
+                        }
+                        inner = inner.push(
+                            container(
+                                column![
+                                    row![
+                                        icons::render(Icon::Download, 16.0, theme::accent()),
+                                        column![
+                                            text(name_val).size(12).color(theme::ink()),
+                                            text(size_text).size(10).color(theme::muted()),
+                                        ]
+                                        .spacing(2),
+                                    ]
+                                    .spacing(8)
+                                    .align_y(Alignment::Center),
+                                    file_actions,
+                                ]
+                                .spacing(8),
+                            )
+                            .padding([10, 12])
+                            .style(theme::surface_card),
+                        );
+                    }
                 }
             }
             if m.forwarded && !m.deleted {
@@ -6318,31 +6575,40 @@ impl VestenDesktop {
                     ))
                     .size(chat_font),
                 );
-                let urls: Vec<String> = m
-                    .text
-                    .split_whitespace()
-                    .filter(|w| w.starts_with("https://") || w.starts_with("http://"))
-                    .map(|w| w.trim_end_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ')' | ']' | ';')).to_string())
-                    .take(2)
-                    .collect();
+                let urls = extract_message_urls(&m.text);
                 if !urls.is_empty() {
-                    let mut url_row = row![].spacing(6);
+                    let mut url_col = column![].spacing(4);
                     for u in urls {
                         let label = u
                             .trim_start_matches("https://")
                             .trim_start_matches("http://")
                             .split('/')
                             .next()
-                            .unwrap_or("Open link")
+                            .unwrap_or("link")
                             .to_string();
-                        url_row = url_row.push(
-                            button(text(format!("Open {label}")).size(11).color(theme::accent()))
-                                .on_press(Message::OpenUrl(u))
+                        url_col = url_col.push(
+                            row![
+                                button(
+                                    row![
+                                        icons::render(Icon::Link, 11.0, theme::accent()),
+                                        text(format!("Open {label}")).size(11).color(theme::accent()),
+                                    ]
+                                    .spacing(4)
+                                    .align_y(Alignment::Center),
+                                )
+                                .on_press(Message::OpenUrl(u.clone()))
                                 .style(theme::soft_button)
                                 .padding([3, 8]),
+                                button(text("Copy link").size(10).color(theme::ink()))
+                                    .on_press(Message::CopyText(u, "Link copied.".to_string()))
+                                    .style(theme::soft_button)
+                                    .padding([3, 7]),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center),
                         );
                     }
-                    inner = inner.push(url_row);
+                    inner = inner.push(url_col);
                 }
             }
 
@@ -6356,6 +6622,19 @@ impl VestenDesktop {
                     .push(
                         button(icons::render(Icon::Reply, 12.0, theme::muted()))
                             .on_press(Message::SetReplyTo(Some(m.clone())))
+                            .style(theme::ghost_button)
+                            .padding([2, 5]),
+                    )
+                    .push(
+                        button(text("Copy").size(10).color(theme::muted()))
+                            .on_press(Message::CopyText(
+                                if !m.text.trim().is_empty() {
+                                    m.text.clone()
+                                } else {
+                                    m.media_name.clone().unwrap_or_default()
+                                },
+                                "Copied.".to_string(),
+                            ))
                             .style(theme::ghost_button)
                             .padding([2, 5]),
                     )
@@ -8263,6 +8542,13 @@ impl VestenDesktop {
                             .padding([6, 12]),
                     );
             } else {
+                if !self.snap.step_up {
+                    email_box = email_box.push(
+                        text("Confirm your password in Security above before sending a code.")
+                            .size(12)
+                            .color(theme::muted()),
+                    );
+                }
                 if let Some(p) = &em.pending_email {
                     email_box = email_box
                         .push(text(format!("Pending: {p}")).size(12).color(theme::muted()))
@@ -8273,8 +8559,8 @@ impl VestenDesktop {
                                     .style(theme::frost_input)
                                     .padding(9)
                                     .width(Length::Fill),
-                                button(text("Verify").size(12))
-                                    .on_press(Message::SubmitVerifyEmail)
+                                button(text(if self.email_busy { "Verifying..." } else { "Verify" }).size(12))
+                                    .on_press_maybe((!self.email_busy).then_some(Message::SubmitVerifyEmail))
                                     .style(theme::primary_button)
                                     .padding([9, 14]),
                             ]
@@ -8288,14 +8574,20 @@ impl VestenDesktop {
                             .style(theme::frost_input)
                             .padding(9)
                             .width(Length::Fill),
-                        button(text(self.t(TextKey::Send)).size(12))
-                            .on_press(Message::SubmitAddEmail)
+                        button(text(if self.email_busy { "Sending..." } else { self.t(TextKey::Send) }).size(12))
+                            .on_press_maybe((!self.email_busy).then_some(Message::SubmitAddEmail))
                             .style(theme::primary_button)
                             .padding([9, 14]),
                     ]
                     .spacing(8),
                 );
             }
+        }
+        if let Some(err) = &self.email_error {
+            email_box = email_box.push(text(err.as_str()).size(12).color(theme::danger()));
+        }
+        if let Some(note) = &self.email_notice {
+            email_box = email_box.push(text(note.as_str()).size(12).color(theme::accent()));
         }
         col = col.push(container(email_box).padding(16).width(Length::Fill).style(theme::surface_card));
 

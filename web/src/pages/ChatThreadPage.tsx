@@ -119,6 +119,7 @@ type MessageItemProps = {
   onPickEmoji: (emoji: string) => void;
   onOpenImage: (url: string, name: string, kind?: 'image' | 'video') => void;
   onReply: () => void;
+  onCopy: () => void;
   onForward: () => void;
   onPin: () => void;
   isPinned: boolean;
@@ -150,6 +151,7 @@ function MessageItem({
   onPickEmoji,
   onOpenImage,
   onReply,
+  onCopy,
   onForward,
   onPin,
   isPinned,
@@ -288,6 +290,9 @@ function MessageItem({
             <div className="msg-tools">
               <button type="button" className="msg-tool" onClick={onReply} aria-label="Reply to this message">
                 <Icon name="reply" size={14} />
+              </button>
+              <button type="button" className="msg-tool" onClick={onCopy} aria-label="Copy message" title="Copy">
+                <Icon name="copy" size={13} />
               </button>
               <button type="button" className="msg-tool" onClick={onForward} aria-label="Forward this message" title="Forward">
                 <Icon name="arrow-right" size={13} />
@@ -1239,6 +1244,16 @@ export function ChatThreadPage() {
           setEditTarget(null);
           setReplyTarget(message);
           textareaRef.current?.focus();
+        }}
+        onCopy={() => {
+          const content =
+            message.payload?.text?.trim() ||
+            (message.payload?.kind === 'media' ? message.payload.media.name || '' : '');
+          if (!content) return;
+          void navigator.clipboard
+            ?.writeText(content)
+            .then(() => toast('Copied.', 'success'))
+            .catch(() => toast('Could not copy message.', 'error'));
         }}
         onForward={() => setForwardTarget(message)}
         onPin={() => void togglePin(message.id)}

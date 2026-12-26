@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -261,6 +263,12 @@ fun AccountSettingsScreen(
     var emailDraft by remember { mutableStateOf("") }
     var emailCode by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf("") }
+    LaunchedEffect(state.emailSentSeq) {
+        if (state.emailSentSeq > 0) emailDraft = ""
+    }
+    LaunchedEffect(state.emailVerifiedSeq) {
+        if (state.emailVerifiedSeq > 0) emailCode = ""
+    }
 
     Column(
         modifier = Modifier
@@ -438,19 +446,44 @@ fun AccountSettingsScreen(
                         val es = state.emailStatus
                         if (es?.verifiedEmail != null) {
                             Text(stringResource(R.string.settings_verified_email, es.verifiedEmail), fontSize = 13.sp)
-                            OutlinedButton(onClick = onRemoveEmail) { Text(stringResource(R.string.settings_remove_email)) }
+                            OutlinedButton(onClick = onRemoveEmail, enabled = !state.emailBusy) { Text(stringResource(R.string.settings_remove_email)) }
                         } else {
+                            if (!state.stepUpActive) {
+                                Text(
+                                    "Confirm your password in Security above before sending a code.",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             if (es?.pendingEmail != null) {
                                 Text(stringResource(R.string.settings_pending_email, es.pendingEmail), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     OutlinedTextField(value = emailCode, onValueChange = { emailCode = it }, label = { Text(stringResource(R.string.settings_code_hint)) }, singleLine = true, modifier = Modifier.weight(1f))
-                                    Button(onClick = { onVerifyEmail(emailCode); emailCode = "" }) { Text(stringResource(R.string.settings_verify)) }
+                                    Button(onClick = { onVerifyEmail(emailCode) }, enabled = !state.emailBusy) {
+                                        if (state.emailBusy) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                        } else {
+                                            Text(stringResource(R.string.settings_verify))
+                                        }
+                                    }
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 OutlinedTextField(value = emailDraft, onValueChange = { emailDraft = it }, label = { Text(stringResource(R.string.settings_add_email)) }, singleLine = true, modifier = Modifier.weight(1f))
-                                Button(onClick = { onAddEmail(emailDraft); emailDraft = "" }) { Text(stringResource(R.string.action_send)) }
+                                Button(onClick = { onAddEmail(emailDraft) }, enabled = !state.emailBusy) {
+                                    if (state.emailBusy) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                    } else {
+                                        Text(stringResource(R.string.action_send))
+                                    }
+                                }
                             }
+                        }
+                        state.emailError?.takeIf { it.isNotBlank() }?.let { err ->
+                            Text(err, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                        }
+                        state.emailNotice?.takeIf { it.isNotBlank() }?.let { note ->
+                            Text(note, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
