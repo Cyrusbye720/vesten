@@ -23,7 +23,7 @@ final class VestenApi {
         req.httpMethod = method
         req.setValue("native", forHTTPHeaderField: "X-Vesten-Client")
         req.setValue("tauri://localhost", forHTTPHeaderField: "Origin")
-        req.setValue("Vesten-iOS/0.7.2", forHTTPHeaderField: "User-Agent")
+        req.setValue("Vesten-iOS/0.7.3", forHTTPHeaderField: "User-Agent")
         if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")

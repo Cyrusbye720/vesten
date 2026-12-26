@@ -6,8 +6,8 @@ options:
   createIntermediateGroups: true
 settings:
   base:
-    MARKETING_VERSION: "0.7.2"
-    CURRENT_PROJECT_VERSION: "68"
+    MARKETING_VERSION: "0.7.3"
+    CURRENT_PROJECT_VERSION: "69"
     SWIFT_VERSION: "5.10"
 targets:
   Vesten:
