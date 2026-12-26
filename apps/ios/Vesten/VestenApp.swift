@@ -44,6 +44,17 @@ struct VestenApp: App {
             .onChange(of: systemColorScheme) { scheme in
                 themes.updateSystemScheme(scheme)
             }
+            .alert(
+                "You have been signed out",
+                isPresented: Binding(
+                    get: { vm.signedOutNotice != nil },
+                    set: { if !$0 { vm.signedOutNotice = nil } }
+                )
+            ) {
+                Button("Sign in again") { vm.signedOutNotice = nil }
+            } message: {
+                Text(vm.signedOutNotice ?? "")
+            }
         }
     }
 }

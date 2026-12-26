@@ -188,6 +188,7 @@ data class UiState(
     val pinEnabled: Boolean = false,
     val pinLocked: Boolean = false,
     val pinError: String? = null,
+    val signedOutNotice: String? = null,
 )
 
 class VestenViewModel : ViewModel() {
@@ -217,6 +218,11 @@ class VestenViewModel : ViewModel() {
         store = secureStore
         chatCache = cache
         mediaCacheStore = MediaCache(context.applicationContext)
+        api.onUnauthorized = {
+            viewModelScope.launch {
+                handleSessionRevoked()
+            }
+        }
         val themeId = secureStore.activeThemeId
         val customThemes = secureStore.loadCustomThemes()
         val bubbleStyle = secureStore.loadMessageStyle()
@@ -286,6 +292,35 @@ class VestenViewModel : ViewModel() {
 
     fun clearError() { _state.value = _state.value.copy(error = null) }
     fun clearBanner() { _state.value = _state.value.copy(banner = null) }
+    fun clearSignedOutNotice() { _state.value = _state.value.copy(signedOutNotice = null) }
+
+    private fun handleSessionRevoked() {
+        if (!_state.value.signedIn || api.token == null) return
+        val uid = _state.value.userId
+        val themeId = _state.value.activeThemeId
+        val themes = _state.value.customThemes
+        ws?.close(1000, "revoked")
+        wsJob?.cancel()
+        syncJob?.cancel()
+        AppVisibility.wsConnected = false
+        AppVisibility.activeConversationId = null
+        api.token = null
+        ring = null
+        messagesByConv.clear()
+        pendingMedia.clear()
+        outbox.clear()
+        chatCache?.clearUser(uid)
+        mediaCacheStore?.clear()
+        store?.clearSession()
+        _state.value = UiState(
+            initialized = true,
+            signedIn = false,
+            updateAvailable = _state.value.updateAvailable,
+            activeThemeId = themeId,
+            customThemes = themes,
+            signedOutNotice = "Your session ended because your password was changed or this device was signed out. Sign in again to continue.",
+        )
+    }
     fun dismissRecoveryCodes() { _state.value = _state.value.copy(recoveryCodes = emptyList()) }
     fun clearSafetyNumbers() { _state.value = _state.value.copy(safetyNumbers = emptyList(), safetyPeerHandle = "") }
     fun clearLookup() { _state.value = _state.value.copy(lookupResult = null, lookupSearched = false) }

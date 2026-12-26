@@ -67,10 +67,38 @@ function RequireUnlocked() {
   return <Outlet />;
 }
 
+function SessionEndedModal() {
+  const { sessionEndedNotice, dismissSessionEnded } = useAuth();
+  if (!sessionEndedNotice) return null;
+  return (
+    <div
+      className="modal-backdrop"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="session-ended-title"
+      style={{ position: 'fixed', inset: 0, zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16, background: 'rgba(0,0,0,0.68)' }}
+    >
+      <div className="auth-card" style={{ maxWidth: 420, width: '100%' }}>
+        <div className="auth-card-head">
+          <span className="auth-card-stamp">
+            <Icon name="lock" size={24} />
+          </span>
+          <h2 id="session-ended-title">You have been signed out</h2>
+          <p>{sessionEndedNotice}</p>
+        </div>
+        <button type="button" className="btn btn-primary btn-full btn-lg" onClick={dismissSessionEnded}>
+          Sign in again
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   return (
     <>
       <CacheGuard />
+      <SessionEndedModal />
       <Routes>
         <Route path="/auth" element={<AuthPage />} />
         <Route path="/unlock" element={<UnlockScreen />} />

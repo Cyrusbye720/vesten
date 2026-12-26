@@ -182,6 +182,19 @@ private fun VestenRoot(
         return
     }
 
+    state.signedOutNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = vm::clearSignedOutNotice,
+            title = { Text("You have been signed out") },
+            text = { Text(notice) },
+            confirmButton = {
+                TextButton(onClick = vm::clearSignedOutNotice) {
+                    Text("Sign in again")
+                }
+            },
+        )
+    }
+
     if (!state.signedIn) {
         if (showRecover) {
             RecoverAccountScreen(

@@ -48,6 +48,9 @@ class VestenApi(private val origin: String = "https://vesten.tech") {
     @Volatile
     var token: String? = null
 
+    @Volatile
+    var onUnauthorized: (() -> Unit)? = null
+
     private fun buildUrl(path: String): String = "$origin/api$path"
 
     private suspend fun request(method: String, path: String, body: JsonObject? = null): String =
@@ -77,6 +80,9 @@ class VestenApi(private val origin: String = "https://vesten.tech") {
             response.use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
+                    if (resp.code == 401 && token != null && !path.startsWith("/auth/")) {
+                        onUnauthorized?.invoke()
+                    }
                     val rawMsg = runCatching {
                         val obj = json.parseToJsonElement(text).jsonObject
                         obj["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull

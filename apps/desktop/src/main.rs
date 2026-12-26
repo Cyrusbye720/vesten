@@ -57,6 +57,9 @@ const MARK_PNG: &[u8] = include_bytes!("../assets/mark.png");
 const ICON_256_PNG: &[u8] = include_bytes!("../assets/icon-256.png");
 
 pub fn main() -> iced::Result {
+    if updater::maybe_run_windows_update_helper() {
+        return Ok(());
+    }
     register_windows_aumid();
     let icon = load_window_icon();
     iced::application(VestenDesktop::new, VestenDesktop::update, VestenDesktop::view)
@@ -253,6 +256,7 @@ enum Message {
     InstallUpdate,
     UpdateDownloaded(Result<(String, bool), String>),
     DismissBanner,
+    DismissSignedOut,
     ToggleAutostart(bool),
     SwitchAccount(String),
     RemoveSavedAccount(String),
@@ -372,6 +376,7 @@ struct VestenDesktop {
     last_unread_notif: Option<u32>,
     pin_enabled: bool,
     pin_locked: bool,
+    signed_out_notice: Option<String>,
     pin_input: String,
     pin_draft: String,
     pin_error: Option<String>,
@@ -547,6 +552,7 @@ impl VestenDesktop {
             last_unread_notif: None,
             pin_enabled,
             pin_locked,
+            signed_out_notice: None,
             pin_input: String::new(),
             pin_draft: String::new(),
             pin_error: None,
@@ -879,6 +885,9 @@ impl VestenDesktop {
             Message::DismissBanner => {
                 self.error = None;
                 self.notice = None;
+            }
+            Message::DismissSignedOut => {
+                self.signed_out_notice = None;
             }
             Message::SetLanguage(lang) => {
                 self.lang = lang;
@@ -1665,8 +1674,26 @@ impl VestenDesktop {
                 }
                 Err(e) => {
                     self.is_syncing = false;
-                    self.is_offline = true;
-                    self.error = Some(e);
+                    let lower = e.to_ascii_lowercase();
+                    if lower.contains("sign in again") && self.session.is_some() {
+                        if let Some(meta) = self.session.take() {
+                            chat_cache::clear_chat_cache(&meta.user_id);
+                        }
+                        store::clear_session();
+                        self.avatar_handles.clear();
+                        self.media_handles.clear();
+                        self.snap = Snapshot::default();
+                        self.msg_cache.clear();
+                        self.messages.clear();
+                        self.outbox.clear();
+                        self.pin_locked = false;
+                        self.signed_out_notice = Some(
+                            "Your session ended because your password was changed or this device was signed out. Sign in again to continue.".to_string(),
+                        );
+                    } else {
+                        self.is_offline = true;
+                        self.error = Some(e);
+                    }
                 }
             },
             Message::LoadMoreMoments => {
@@ -4376,10 +4403,39 @@ impl VestenDesktop {
     fn view(&self) -> Element<'_, Message> {
         let bg = AmbientScene::view();
         if self.session.is_none() {
-            return stack![bg, self.view_auth()]
+            let mut layers = stack![bg, self.view_auth()]
+                .width(Length::Fill)
+                .height(Length::Fill);
+            if let Some(notice) = &self.signed_out_notice {
+                let modal = container(
+                    container(
+                        column![
+                            icons::render(Icon::Lock, 28.0, theme::accent()),
+                            text("You have been signed out").size(20).color(theme::ink()),
+                            text(notice.as_str()).size(13).color(theme::muted()),
+                            button(text("Sign in again").size(13).color(theme::on_accent()))
+                                .on_press(Message::DismissSignedOut)
+                                .style(theme::primary_button)
+                                .padding([10, 20]),
+                        ]
+                        .spacing(12)
+                        .align_x(Alignment::Center),
+                    )
+                    .max_width(420)
+                    .padding(24)
+                    .style(theme::elevated_card),
+                )
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .into();
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(|_: &Theme| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.68))),
+                    ..Default::default()
+                });
+                layers = layers.push(modal);
+            }
+            return layers.into();
         }
         if self.pin_locked {
             return stack![bg, self.view_pin_lock()]

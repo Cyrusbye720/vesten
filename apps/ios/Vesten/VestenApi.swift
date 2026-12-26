@@ -16,6 +16,7 @@ final class VestenApi {
     private let origin = "https://vesten.tech"
     private let decoder = JSONDecoder()
     var token: String?
+    var onUnauthorized: (() -> Void)?
 
     private func makeRequest(method: String, path: String, body: [String: Any]? = nil) throws -> URLRequest {
         guard let url = URL(string: "\(origin)/api\(path)") else { throw ApiError.invalid }
@@ -23,7 +24,7 @@ final class VestenApi {
         req.httpMethod = method
         req.setValue("native", forHTTPHeaderField: "X-Vesten-Client")
         req.setValue("tauri://localhost", forHTTPHeaderField: "Origin")
-        req.setValue("Vesten-iOS/0.7.4", forHTTPHeaderField: "User-Agent")
+        req.setValue("Vesten-iOS/0.7.5", forHTTPHeaderField: "User-Agent")
         if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -76,6 +77,9 @@ final class VestenApi {
         }
         guard let http = response as? HTTPURLResponse else { throw ApiError.invalid }
         guard (200...299).contains(http.statusCode) else {
+            if http.statusCode == 401 && token != nil && !path.hasPrefix("/auth/") {
+                onUnauthorized?()
+            }
             let rawMsg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])
                 .flatMap { $0["error"] as? [String: Any] }
                 .flatMap { $0["message"] as? String }

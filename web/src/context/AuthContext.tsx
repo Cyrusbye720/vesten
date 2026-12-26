@@ -48,6 +48,8 @@ type AuthContextValue = {
   keyring: KeyRing | null;
   authKey: string | null;
   savedAccounts: StoredAccount[];
+  sessionEndedNotice: string | null;
+  dismissSessionEnded: () => void;
   removeSavedAccount: (idOrHandle: string) => void;
   register: (input: { handle: string; password: string; displayName: string }) => Promise<{ codes: string[] }>;
   login: (handle: string, password: string) => Promise<void>;
@@ -112,6 +114,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [keyring, setKeyring] = useState<KeyRing | null>(null);
   const [authKey, setAuthKey] = useState<string | null>(null);
   const [savedAccounts, setSavedAccounts] = useState<StoredAccount[]>(() => listSavedAccounts());
+  const [sessionEndedNotice, setSessionEndedNotice] = useState<string | null>(null);
+
+  const dismissSessionEnded = useCallback(() => setSessionEndedNotice(null), []);
 
   const removeSavedAccount = useCallback((idOrHandle: string) => {
     setSavedAccounts(removeAccountSlot(idOrHandle));
@@ -207,14 +212,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const onUnauthorized = () => resetLocalState();
+    const onUnauthorized = () => {
+      if (user || status === 'unlocked' || status === 'locked') {
+        setSessionEndedNotice(
+          'Your session ended because your password was changed or this device was signed out. Sign in again to continue.',
+        );
+      }
+      resetLocalState();
+    };
     window.addEventListener('hearth:unauthorized', onUnauthorized);
     window.addEventListener('hearth:session-revoked', onUnauthorized);
     return () => {
       window.removeEventListener('hearth:unauthorized', onUnauthorized);
       window.removeEventListener('hearth:session-revoked', onUnauthorized);
     };
-  }, [resetLocalState]);
+  }, [resetLocalState, user, status]);
 
   const finishLogin = useCallback(
     async (response: LoginResponse, wrapKey: string) => {
@@ -468,6 +480,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       keyring,
       authKey,
       savedAccounts,
+      sessionEndedNotice,
+      dismissSessionEnded,
       removeSavedAccount,
       register,
       login,
@@ -491,6 +505,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       keyring,
       authKey,
       savedAccounts,
+      sessionEndedNotice,
+      dismissSessionEnded,
       removeSavedAccount,
       register,
       login,

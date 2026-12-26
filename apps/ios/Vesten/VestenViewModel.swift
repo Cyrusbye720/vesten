@@ -59,6 +59,7 @@ final class VestenViewModel: ObservableObject {
     @Published var pinEnabled = false
     @Published var pinLocked = false
     @Published var pinError: String?
+    @Published var signedOutNotice: String?
 
     private let api = VestenApi()
     private let decoder = JSONDecoder()
@@ -75,6 +76,11 @@ final class VestenViewModel: ObservableObject {
     private var hasCompletedInitialLoad = false
 
     init() {
+        api.onUnauthorized = { [weak self] in
+            Task { @MainActor in
+                self?.handleSessionRevoked()
+            }
+        }
         let savedRefresh = UserDefaults.standard.integer(forKey: "vesten_refresh_rate_sec")
         refreshRateSec = (2...15).contains(savedRefresh) ? savedRefresh : 2
         if let token = KeychainStore.load(key: "token"),
@@ -102,6 +108,26 @@ final class VestenViewModel: ObservableObject {
             }
         }
         Task { await checkForUpdates() }
+    }
+
+    private func handleSessionRevoked() {
+        guard signedIn, api.token != nil else { return }
+        wsLoopTask?.cancel()
+        syncLoopTask?.cancel()
+        wsTask?.cancel(with: .goingAway, reason: nil)
+        wsConnected = false
+        api.token = nil
+        ring = nil
+        KeychainStore.delete(key: "token")
+        KeychainStore.delete(key: "keyring")
+        conversations = []
+        messages = []
+        messagesCache = [:]
+        pendingPhotoData = [:]
+        pendingMediaItems = [:]
+        signedIn = false
+        pinLocked = false
+        signedOutNotice = "Your session ended because your password was changed or this device was signed out. Sign in again to continue."
     }
 
     func setRefreshRate(_ seconds: Int) {
@@ -1281,7 +1307,7 @@ final class VestenViewModel: ObservableObject {
     }
 
     func checkForUpdates() async {
-        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.7.4") {
+        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.7.5") {
             updateAvailable = info
             let key = "vesten_last_notified_update"
             if UserDefaults.standard.string(forKey: key) != ver {
