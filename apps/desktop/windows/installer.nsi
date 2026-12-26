@@ -1,20 +1,20 @@
 !include "MUI2.nsh"
 
 Name "Vesten"
-OutFile "Vesten_0.7.4_windows-x64-setup.exe"
+OutFile "Vesten_0.7.5_windows-x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\Vesten"
 InstallDirRegKey HKCU "Software\Vesten" "InstallDir"
 RequestExecutionLevel user
 Unicode true
 SetCompressor /SOLID lzma
 
-VIProductVersion "0.7.4.0"
+VIProductVersion "0.7.5.0"
 VIAddVersionKey "ProductName" "Vesten"
 VIAddVersionKey "FileDescription" "Vesten Desktop Installer"
 VIAddVersionKey "CompanyName" "Vesten"
 VIAddVersionKey "LegalCopyright" "Copyright Vesten"
-VIAddVersionKey "FileVersion" "0.7.4.0"
-VIAddVersionKey "ProductVersion" "0.7.4"
+VIAddVersionKey "FileVersion" "0.7.5.0"
+VIAddVersionKey "ProductVersion" "0.7.5"
 
 !define MUI_ICON "..\assets\icon.ico"
 !define MUI_UNICON "..\assets\icon.ico"
@@ -27,10 +27,10 @@ VIAddVersionKey "ProductVersion" "0.7.4"
 !define MUI_HEADERIMAGE_RIGHT
 !define MUI_HEADERIMAGE_BITMAP "header.bmp"
 !define MUI_HEADERIMAGE_BITMAP_NOSTRETCH
-!define MUI_WELCOMEPAGE_TITLE "Install Vesten 0.7.4"
+!define MUI_WELCOMEPAGE_TITLE "Install Vesten 0.7.5"
 !define MUI_WELCOMEPAGE_TEXT "Private end-to-end encrypted messaging, Moments, Embers, Crews, and Plans for your real friends.$\r$\n$\r$\nClick Next to select your install directory."
 !define MUI_FINISHPAGE_TITLE "Vesten is ready"
-!define MUI_FINISHPAGE_TEXT "Vesten 0.7.4 has been installed on your PC.$\r$\n$\r$\nShortcuts were added to your Start Menu and Desktop."
+!define MUI_FINISHPAGE_TEXT "Vesten 0.7.5 has been installed on your PC.$\r$\n$\r$\nShortcuts were added to your Start Menu and Desktop."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\Vesten.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch Vesten now"
 
@@ -53,7 +53,12 @@ Section "Vesten" SecMain
     Abort
 
   ClearErrors
+  SetOverwrite on
   File /oname=Vesten.exe "..\..\..\target\release\vesten.exe"
+  IfErrors 0 +4
+    Sleep 1500
+    ClearErrors
+    File /oname=Vesten.exe "..\..\..\target\release\vesten.exe"
   IfErrors 0 +3
     MessageBox MB_ICONSTOP "Failed to copy Vesten.exe. Close any running Vesten window and try again."
     Abort
@@ -64,9 +69,9 @@ Section "Vesten" SecMain
     DetailPrint "Skipping optional standalone icon copy."
 
   WriteRegStr HKCU "Software\Vesten" "InstallDir" "$INSTDIR"
-  WriteRegStr HKCU "Software\Vesten" "Version" "0.7.4"
+  WriteRegStr HKCU "Software\Vesten" "Version" "0.7.5"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Vesten" "DisplayName" "Vesten"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Vesten" "DisplayVersion" "0.7.4"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Vesten" "DisplayVersion" "0.7.5"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Vesten" "Publisher" "Vesten"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Vesten" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Vesten" "UninstallString" "$INSTDIR\Uninstall.exe"

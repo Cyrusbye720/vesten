@@ -157,6 +157,88 @@ pub async fn download_and_verify_update(
 }
 
 #[cfg(target_os = "windows")]
+pub fn maybe_run_windows_update_helper() -> bool {
+    use std::io::Write;
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) != Some("--finish-update") {
+        return false;
+    }
+    let Some(setup_str) = args.get(2) else {
+        return true;
+    };
+    let Some(target_str) = args.get(3) else {
+        return true;
+    };
+    let setup_path = std::path::PathBuf::from(setup_str);
+    let target_exe = std::path::PathBuf::from(target_str);
+    let log_path = dirs::data_local_dir().map(|d| d.join("Vesten").join("updater.log"));
+    let log = |line: &str| {
+        if let Some(p) = &log_path {
+            if let Some(parent) = p.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+    };
+    log("Updater helper started.");
+    for _ in 0..100 {
+        if !target_exe.exists()
+            || std::fs::OpenOptions::new()
+                .write(true)
+                .open(&target_exe)
+                .is_ok()
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let mut installed = false;
+    for attempt in 0..2 {
+        let mut cmd = Command::new(&setup_path);
+        cmd.arg("/S").creation_flags(0x08000000);
+        if let Some(dir) = target_exe.parent() {
+            cmd.arg(format!("/D={}", dir.to_string_lossy()));
+        }
+        match cmd.status() {
+            Ok(st) if st.success() => {
+                log(&format!("Silent installer exited ok on attempt {}.", attempt + 1));
+                installed = true;
+                break;
+            }
+            Ok(st) => {
+                log(&format!("Silent installer exited {:?} on attempt {}.", st.code(), attempt + 1));
+            }
+            Err(e) => {
+                log(&format!("Silent installer failed to spawn: {e}"));
+            }
+        }
+        if attempt == 0 {
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+    }
+    if installed {
+        std::thread::sleep(Duration::from_millis(300));
+        match Command::new(&target_exe).spawn() {
+            Ok(_) => log("Relaunched updated Vesten.exe."),
+            Err(e) => log(&format!("Failed to relaunch Vesten.exe: {e}")),
+        }
+    } else {
+        log("Falling back to interactive installer.");
+        let _ = Command::new(&setup_path).spawn();
+    }
+    true
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn maybe_run_windows_update_helper() -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
 fn apply_downloaded_update(final_path: &std::path::Path) -> bool {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
@@ -167,25 +249,27 @@ fn apply_downloaded_update(final_path: &std::path::Path) -> bool {
         .to_ascii_lowercase();
     let installed_exe = dirs::data_local_dir()
         .map(|d| d.join("Programs").join("Vesten").join("Vesten.exe"));
-    let running_installed = std::env::current_exe()
-        .ok()
+    let running_exe = std::env::current_exe().ok();
+    let running_installed = running_exe
+        .as_ref()
         .zip(installed_exe.as_ref())
         .map(|(cur, inst)| cur.to_string_lossy().eq_ignore_ascii_case(&inst.to_string_lossy()))
         .unwrap_or(false);
     if file_name.ends_with("-setup.exe") && running_installed {
-        if let Some(target_exe) = installed_exe {
-            let inst_str = final_path.to_string_lossy().replace('"', "");
-            let exe_str = target_exe.to_string_lossy().replace('"', "");
-            let cmdline = format!(
-                "ping 127.0.0.1 -n 3 > nul & \"{inst_str}\" /S & start \"\" \"{exe_str}\""
-            );
-            if Command::new("cmd")
-                .args(["/C", &cmdline])
-                .creation_flags(0x08000000 | 0x00000008)
-                .spawn()
-                .is_ok()
-            {
-                return true;
+        if let (Some(cur_exe), Some(target_exe)) = (running_exe, installed_exe) {
+            let helper_path = std::env::temp_dir().join("vesten-updater-helper.exe");
+            let _ = std::fs::remove_file(&helper_path);
+            if std::fs::copy(&cur_exe, &helper_path).is_ok() {
+                if Command::new(&helper_path)
+                    .arg("--finish-update")
+                    .arg(final_path)
+                    .arg(&target_exe)
+                    .creation_flags(0x08000000)
+                    .spawn()
+                    .is_ok()
+                {
+                    return true;
+                }
             }
         }
     }
