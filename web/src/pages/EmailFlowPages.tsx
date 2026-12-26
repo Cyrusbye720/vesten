@@ -175,6 +175,12 @@ export function ResetPasswordPage() {
               <span>{error}</span>
             </div>
           ) : null}
+          <div className="form-error-banner" role="note">
+            <Icon name="triangle-alert" size={16} />
+            <span>
+              Warning: email reset creates new encryption keys. Old chats, Moments, your avatar, and unshared friend details become unreadable. If you know your password, change it in Settings instead. If you have a recovery code, use that to keep everything.
+            </span>
+          </div>
           {!token ? (
             sentNote ? (
               <div className="settings-note" role="status">

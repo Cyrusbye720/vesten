@@ -264,7 +264,7 @@ email.post('/reset/complete', async (c) => {
   const authHash = await argonHash(body.authKey, ARGON_OPTIONS);
   const user = await tx(async (client) => {
     await client.query(
-      'UPDATE users SET auth_hash = $1, kdf_salt = $2, pub_box = $3, pub_sign = $4, key_backup = $5 WHERE id = $6',
+      'UPDATE users SET auth_hash = $1, kdf_salt = $2, pub_box = $3, pub_sign = $4, key_backup = $5, avatar_media_id = NULL WHERE id = $6',
       [authHash, body.kdfSalt, body.pubBox, body.pubSign, body.keyBackup, tokenRow.user_id],
     );
     await client.query(
@@ -272,7 +272,7 @@ email.post('/reset/complete', async (c) => {
        ON CONFLICT (user_id) DO UPDATE SET ciphertext = EXCLUDED.ciphertext, nonce = EXCLUDED.nonce, updated_at = now()`,
       [tokenRow.user_id, body.profile!.ciphertext, body.profile!.nonce],
     );
-    await client.query('DELETE FROM profile_keys WHERE owner_id = $1', [tokenRow.user_id]);
+    await client.query('DELETE FROM profile_keys WHERE owner_id = $1 OR viewer_id = $1', [tokenRow.user_id]);
     await client.query('INSERT INTO profile_keys (owner_id, viewer_id, wrapped_key) VALUES ($1, $1, $2)', [
       tokenRow.user_id,
       body.selfWrappedKey,
@@ -292,9 +292,16 @@ email.post('/reset/complete', async (c) => {
       [tokenRow.user_id],
     );
     for (const row of revoked.rows) hub.closeSession(tokenRow.user_id, row.id);
+    const friendsRes = await client.query<{ friend_id: string }>(
+      'SELECT friend_id FROM friendships WHERE user_id = $1',
+      [tokenRow.user_id],
+    );
     const u = await client.query<{ id: string; handle: string }>('SELECT id, handle FROM users WHERE id = $1', [tokenRow.user_id]);
-    return u.rows[0];
+    return { ...u.rows[0], friendIds: friendsRes.rows.map((r) => r.friend_id) };
   });
+  for (const friendId of user.friendIds) {
+    hub.sendToUser(friendId, { type: 'friend:changed' });
+  }
   const session = await issueSession(c, user.id);
   await recordSecurityEvent(user.id, 'password_reset_email', c);
   void sendSecurityAlert(user.id, 'Password reset completed', 'Your Vesten password was reset via your verified email and a new key ring was generated. All prior sessions were signed out.');
