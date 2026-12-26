@@ -114,7 +114,7 @@ export function ResetPasswordPage() {
       const salt = newSalt();
       const { authKey, wrapKey } = await deriveMaster(password, salt);
       const ring = createKeyRing();
-      const profileEnv = encryptProfile(ring.profileKey, { displayName: 'Back on Vesten', bio: '', status: '' });
+      const profileEnv = encryptProfile(ring.profileKey, { displayName: '', bio: '', status: '' });
       const selfWrappedKey = wrapKeyFor(ring.profileKey, ring.boxPublicKey);
       const keyBackup = wrapKeyRing(ring, wrapKey);
       const kit = generateRecoveryKit(ring);
