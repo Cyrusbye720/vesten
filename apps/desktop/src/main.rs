@@ -15,6 +15,7 @@ mod theme_studio;
 mod time_util;
 mod tray;
 mod updater;
+mod voice_recorder;
 
 use iced::border::Radius;
 use iced::widget::{
@@ -129,6 +130,10 @@ enum Message {
     ToggleReaction(MessageVm, String),
     PickChatAttachment,
     PickChatImage,
+    PickChatVideo,
+    StartVoiceRecording,
+    StopAndSendVoiceRecording,
+    CancelVoiceRecording,
     ChatAttachmentPicked(Option<PendingFile>),
     SendMessage,
     SendDone(String, String, Result<MessageVm, String>),
@@ -315,6 +320,8 @@ struct VestenDesktop {
     is_offline: bool,
     outbox: Vec<chat_cache::OutboxItem>,
     flushing_outbox: bool,
+    voice_recorder: voice_recorder::VoiceRecorder,
+    voice_started: Option<std::time::Instant>,
     active_thread_id: Option<String>,
     msg_cache: HashMap<String, Vec<MessageVm>>,
     messages: Vec<MessageVm>,
@@ -473,6 +480,8 @@ impl VestenDesktop {
             is_offline: false,
             outbox,
             flushing_outbox: false,
+            voice_recorder: voice_recorder::VoiceRecorder::default(),
+            voice_started: None,
             active_thread_id: None,
             msg_cache,
             messages: Vec::new(),
@@ -1866,7 +1875,74 @@ impl VestenDesktop {
                     Message::ChatAttachmentPicked,
                 );
             }
+            Message::PickChatVideo => {
+                return Task::perform(
+                    async move {
+                        let file = rfd::AsyncFileDialog::new()
+                            .add_filter("Videos", &["mp4", "mov", "webm", "mkv", "m4v", "avi", "3gp", "ogv"])
+                            .pick_file()
+                            .await?;
+                        let path = file.path().to_path_buf();
+                        let name = path
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "video.mp4".to_string());
+                        let (mime, _) = ops::guess_mime(&path);
+                        let bytes = file.read().await;
+                        Some(PendingFile {
+                            name,
+                            mime: if mime.starts_with("video/") { mime.to_string() } else { "video/mp4".to_string() },
+                            kind: "video".to_string(),
+                            bytes,
+                        })
+                    },
+                    Message::ChatAttachmentPicked,
+                );
+            }
+            Message::StartVoiceRecording => {
+                match self.voice_recorder.start() {
+                    Ok(()) => {
+                        self.voice_started = Some(std::time::Instant::now());
+                    }
+                    Err(e) => {
+                        self.voice_started = None;
+                        self.error = Some(e);
+                    }
+                }
+                return Task::none();
+            }
+            Message::CancelVoiceRecording => {
+                self.voice_recorder.cancel();
+                self.voice_started = None;
+                return Task::none();
+            }
+            Message::StopAndSendVoiceRecording => {
+                self.voice_started = None;
+                match self.voice_recorder.stop() {
+                    Ok(bytes) => {
+                        let stamp = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        let att = PendingFile {
+                            name: format!("voice_{stamp}.wav"),
+                            mime: "audio/wav".to_string(),
+                            kind: "voice".to_string(),
+                            bytes,
+                        };
+                        return Task::done(Message::ChatAttachmentPicked(Some(att)));
+                    }
+                    Err(e) => {
+                        self.error = Some(e);
+                    }
+                }
+                return Task::none();
+            }
             Message::ChatAttachmentPicked(Some(att)) => {
+                if att.bytes.len() > 24 * 1024 * 1024 {
+                    self.error = Some("Files must be 24 MB or smaller.".to_string());
+                    return Task::none();
+                }
                 let Route::Thread(cid) = &self.route else {
                     return Task::none();
                 };
@@ -6054,22 +6130,44 @@ impl VestenDesktop {
                         .style(theme::surface_card),
                     );
                 } else {
-                    let label = if kind_str == "video" {
+                    let is_video = kind_str == "video";
+                    let is_voice = kind_str == "voice" || kind_str == "audio";
+                    let label = if m.pending && is_video {
+                        "Uploading video...".to_string()
+                    } else if m.pending && is_voice {
+                        "Sending voice note...".to_string()
+                    } else if is_video {
                         format!("Play video: {name_val}")
-                    } else if kind_str == "voice" {
+                    } else if is_voice {
                         "Play voice note".to_string()
                     } else {
                         format!("{kind_str}: {name_val}")
                     };
+                    let icon = if m.pending {
+                        Icon::Refresh
+                    } else if is_video || is_voice {
+                        Icon::Play
+                    } else {
+                        Icon::Download
+                    };
                     inner = inner.push(
-                        button(text(label).size(12).color(theme::accent()))
-                            .on_press(Message::OpenMediaExternal(
+                        button(
+                            row![
+                                icons::render(icon, 13.0, theme::accent()),
+                                text(label).size(12).color(theme::accent()),
+                            ]
+                            .spacing(7)
+                            .align_y(Alignment::Center),
+                        )
+                        .on_press_maybe((!m.pending).then(|| {
+                            Message::OpenMediaExternal(
                                 cid.to_string(),
                                 mid.clone(),
                                 name_val,
-                            ))
-                            .style(theme::soft_button)
-                            .padding([6, 10]),
+                            )
+                        }))
+                        .style(theme::soft_button)
+                        .padding([8, 12]),
                     );
                 }
             }
@@ -6449,48 +6547,109 @@ impl VestenDesktop {
             );
         }
 
-        bottom = bottom.push(
-            container(
-                row![
-                    button(text("Sticker").size(11).color(theme::accent()))
-                        .on_press(Message::PickAndSendSticker(cid.to_string()))
-                        .style(theme::soft_button)
-                        .padding([10, 10]),
-                    button(icons::render(Icon::Image, 16.0, theme::accent()))
-                        .on_press(Message::PickChatImage)
-                        .style(theme::soft_button)
-                        .padding([10, 12]),
-                    button(icons::render(Icon::Paperclip, 16.0, theme::ink()))
-                        .on_press(Message::PickChatAttachment)
-                        .style(theme::soft_button)
-                        .padding([10, 12]),
-                    text_input(self.t(TextKey::MessagePlaceholder), &self.draft_message)
-                        .on_input(Message::DraftMessage)
-                        .on_submit(Message::SendMessage)
-                        .style(theme::frost_input)
-                        .padding(11)
-                        .width(Length::Fill),
-                    button(
-                        row![
-                            icons::render(Icon::Send, 15.0, theme::on_accent()),
-                            text(self.t(TextKey::Send)).size(13),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                    )
-                    .on_press_maybe(
-                        (!self.draft_message.trim().is_empty()).then_some(Message::SendMessage),
-                    )
-                    .style(theme::primary_button)
-                    .padding([10, 16]),
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center),
-            )
-            .padding([12, 16])
-            .width(Length::Fill)
-            .style(theme::header_style),
-        );
+        if self.voice_recorder.is_recording() {
+            let secs = self
+                .voice_started
+                .map(|t| t.elapsed().as_secs())
+                .unwrap_or(0);
+            let rec_label = format!("{:02}:{:02}", secs / 60, secs % 60);
+            bottom = bottom.push(
+                container(
+                    row![
+                        button(icons::render(Icon::Close, 15.0, theme::danger()))
+                            .on_press(Message::CancelVoiceRecording)
+                            .style(theme::soft_button)
+                            .padding([10, 12]),
+                        container(
+                            row![
+                                text("Recording voice note").size(13).color(theme::ink()),
+                                Space::new().width(Length::Fill),
+                                text(rec_label).size(13).color(theme::accent()),
+                            ]
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([10, 14])
+                        .width(Length::Fill)
+                        .style(theme::elevated_card),
+                        button(
+                            row![
+                                icons::render(Icon::Send, 15.0, theme::on_accent()),
+                                text("Send").size(13),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                        )
+                        .on_press(Message::StopAndSendVoiceRecording)
+                        .style(theme::primary_button)
+                        .padding([10, 16]),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .padding([12, 16])
+                .width(Length::Fill)
+                .style(theme::header_style),
+            );
+        } else {
+            bottom = bottom.push(
+                container(
+                    row![
+                        button(text("Sticker").size(11).color(theme::accent()))
+                            .on_press(Message::PickAndSendSticker(cid.to_string()))
+                            .style(theme::soft_button)
+                            .padding([10, 10]),
+                        button(icons::render(Icon::Image, 16.0, theme::accent()))
+                            .on_press(Message::PickChatImage)
+                            .style(theme::soft_button)
+                            .padding([10, 11]),
+                        button(icons::render(Icon::Video, 16.0, theme::accent()))
+                            .on_press(Message::PickChatVideo)
+                            .style(theme::soft_button)
+                            .padding([10, 11]),
+                        button(icons::render(Icon::Paperclip, 16.0, theme::ink()))
+                            .on_press(Message::PickChatAttachment)
+                            .style(theme::soft_button)
+                            .padding([10, 11]),
+                        text_input(self.t(TextKey::MessagePlaceholder), &self.draft_message)
+                            .on_input(Message::DraftMessage)
+                            .on_submit(Message::SendMessage)
+                            .style(theme::frost_input)
+                            .padding(11)
+                            .width(Length::Fill),
+                        if self.draft_message.trim().is_empty() {
+                            button(
+                                row![
+                                    icons::render(Icon::Mic, 15.0, theme::on_accent()),
+                                    text("Voice").size(13),
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center),
+                            )
+                            .on_press(Message::StartVoiceRecording)
+                            .style(theme::primary_button)
+                            .padding([10, 14])
+                        } else {
+                            button(
+                                row![
+                                    icons::render(Icon::Send, 15.0, theme::on_accent()),
+                                    text(self.t(TextKey::Send)).size(13),
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center),
+                            )
+                            .on_press(Message::SendMessage)
+                            .style(theme::primary_button)
+                            .padding([10, 16])
+                        },
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([12, 16])
+                .width(Length::Fill)
+                .style(theme::header_style),
+            );
+        }
 
         let header_avatar: Element<'_, Message> = if let Some(pid) = peer_id.clone() {
             if is_crew {
