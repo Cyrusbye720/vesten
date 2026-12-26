@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
@@ -325,6 +326,7 @@ fun HomeFeedScreen(
     onDeleteMoment: (String) -> Unit,
     onLoadMore: () -> Unit,
     onInstallUpdate: () -> Unit,
+    onRefresh: () -> Unit = {},
 ) {
     val embers = state.moments.filter { it.kind == "ember" }
     val feed = state.moments.filter { it.kind == "moment" }
@@ -378,6 +380,15 @@ fun HomeFeedScreen(
                     modifier = Modifier.size(30.dp),
                 )
                 Text(stringResource(R.string.app_name), fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (state.isSyncing) {
+                    Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+                    }
+                } else {
+                    IconButton(onClick = onRefresh) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.action_refresh))
+                    }
+                }
                 IconButton(onClick = onOpenEmberCapture) {
                     Icon(Icons.Outlined.CameraAlt, contentDescription = stringResource(R.string.action_camera))
                 }
@@ -472,10 +483,16 @@ fun HomeFeedScreen(
 
                 if (feed.isEmpty()) {
                     item {
-                        Column(modifier = Modifier.fillMaxWidth().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(stringResource(R.string.home_no_moments), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                            Text(stringResource(R.string.home_no_moments_sub), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                            Button(onClick = onOpenCreate, shape = RoundedCornerShape(10.dp)) { Text(stringResource(R.string.home_new_post)) }
+                        if (state.isSyncing) {
+                            Box(modifier = Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                            }
+                        } else {
+                            Column(modifier = Modifier.fillMaxWidth().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(stringResource(R.string.home_no_moments), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                                Text(stringResource(R.string.home_no_moments_sub), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                                Button(onClick = onOpenCreate, shape = RoundedCornerShape(10.dp)) { Text(stringResource(R.string.home_new_post)) }
+                            }
                         }
                     }
                 }

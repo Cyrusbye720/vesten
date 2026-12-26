@@ -354,6 +354,7 @@ private fun VestenRoot(
                             onDeleteMoment = vm::deleteMoment,
                             onLoadMore = vm::loadMoreMoments,
                             onInstallUpdate = vm::installUpdate,
+                            onRefresh = vm::refreshAll,
                         )
                     } else {
                         ChatsInboxScreen(
@@ -363,6 +364,7 @@ private fun VestenRoot(
                             onOpenCreateCrew = { showCreateCrew = true },
                             onOpenJoinInvite = { showJoinInvite = true },
                             onOpenUser = openUser,
+                            onRefresh = vm::refreshAll,
                             applySystemBars = false,
                         )
                     }
@@ -463,6 +465,7 @@ private fun VestenRoot(
                     onDeleteAccount = vm::deleteAccount,
                     onSetAppPin = vm::setAppPin,
                     onDisableAppPin = vm::disableAppPin,
+                    onSetRefreshRate = vm::setRefreshRate,
                 )
             }
             composable("theme-studio") {
@@ -491,7 +494,8 @@ private fun VestenRoot(
                     onOpenCreateCrew = { showCreateCrew = true },
                     onOpenJoinInvite = { showJoinInvite = true },
                     onOpenUser = openUser,
-                    applySystemBars = true,
+                    onRefresh = vm::refreshAll,
+                    applySystemBars = false,
                 )
             }
             composable("thread/{cid}", arguments = listOf(navArgument("cid") { type = NavType.StringType })) { back ->
@@ -517,6 +521,7 @@ private fun VestenRoot(
                     onOpenCrewInfo = { nav.navigate("crew/$cid") },
                     onOpenChatInfo = { nav.navigate("chat-info/$cid") },
                     onOpenUser = openUser,
+                    onRetry = { msg -> vm.retryMessage(cid, msg) },
                 )
             }
             composable("chat-info/{cid}", arguments = listOf(navArgument("cid") { type = NavType.StringType })) { back ->

@@ -35,9 +35,9 @@ class VestenApi(private val origin: String = "https://vesten.tech") {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val octetMedia = "application/octet-stream".toMediaType()
     private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .pingInterval(25, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
         .build()
 
     @Volatile
@@ -501,6 +501,14 @@ class VestenApi(private val origin: String = "https://vesten.tech") {
         }.getOrNull()
     }
 
+    suspend fun markDelivered(conversationId: String): String? {
+        val text = request("PUT", "/conversations/$conversationId/delivered")
+        return runCatching {
+            val obj = json.parseToJsonElement(text).jsonObject
+            obj["deliveredAt"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull()
+    }
+
     suspend fun moments(limit: Int = 30, archived: Boolean = false, pageToken: String? = null): MomentsPageDto {
         val arch = if (archived) "&archived=1" else ""
         val extra = pageToken?.let { "&pageToken=${URLEncoder.encode(it, "UTF-8")}" }.orEmpty()
@@ -784,11 +792,15 @@ class VestenApi(private val origin: String = "https://vesten.tech") {
                                 conversationId = obj["conversationId"]?.jsonPrimitive?.contentOrNull,
                                 userId = obj["userId"]?.jsonPrimitive?.contentOrNull,
                                 readAt = obj["readAt"]?.jsonPrimitive?.contentOrNull,
+                                deliveredAt = obj["deliveredAt"]?.jsonPrimitive?.contentOrNull,
                                 actorHandle = obj["actorHandle"]?.jsonPrimitive?.contentOrNull,
                                 senderHandle = obj["senderHandle"]?.jsonPrimitive?.contentOrNull,
                                 notifType = obj["notifType"]?.jsonPrimitive?.contentOrNull,
                                 online = obj["online"]?.jsonPrimitive?.booleanOrNull,
                                 lastSeenAt = obj["lastSeenAt"]?.jsonPrimitive?.contentOrNull,
+                                message = obj["message"]?.let { el ->
+                                    runCatching { json.decodeFromJsonElement<RawMessageDto>(el) }.getOrNull()
+                                },
                             ),
                         )
                     }

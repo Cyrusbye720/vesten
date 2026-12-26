@@ -8,12 +8,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.WebSocket
 import tech.vesten.app.R
 import tech.vesten.app.BuildConfig
@@ -40,6 +44,7 @@ import tech.vesten.app.data.MomentWarmView
 import tech.vesten.app.data.NotificationHelper
 import tech.vesten.app.data.NotificationItemDto
 import tech.vesten.app.data.PlanView
+import tech.vesten.app.data.RawMessageDto
 import tech.vesten.app.data.ReactionView
 import tech.vesten.app.data.SavedAccountDto
 import tech.vesten.app.data.SecurityEventDto
@@ -158,6 +163,8 @@ data class UiState(
     val unreadChats: Int = 0,
     val savedAccounts: List<SavedAccountDto> = emptyList(),
     val connected: Boolean = false,
+    val isSyncing: Boolean = false,
+    val refreshRateSec: Int = 2,
     val handleAvailable: Boolean? = null,
     val handleReason: String? = null,
     val recoveryResetToken: String? = null,
@@ -184,6 +191,9 @@ class VestenViewModel : ViewModel() {
     private var ring: KeyRing? = null
     private var ws: WebSocket? = null
     private var wsJob: Job? = null
+    private var syncJob: Job? = null
+    private var refreshInFlight = false
+    private var refreshQueued = false
     private var pendingInstallAfterPermission = false
     private val messagesByConv = linkedMapOf<String, List<MessageView>>()
     private val _state = MutableStateFlow(UiState())
@@ -201,13 +211,14 @@ class VestenViewModel : ViewModel() {
         val customThemes = secureStore.loadCustomThemes()
         val bubbleStyle = secureStore.loadMessageStyle()
         val chatThemes = secureStore.loadChatThemes()
+        val refreshRateSec = secureStore.refreshRateSec
         val savedToken = secureStore.token
         val savedRing = secureStore.loadKeyRing()
         if (savedToken != null && savedRing != null) {
             api.token = savedToken
             ring = savedRing
             val savedUid = secureStore.userId.orEmpty()
-            val (cachedConvs, cachedMsgs) = cache.load(savedUid)
+            val (cachedConvs, cachedMsgs, cachedMoments) = cache.loadAll(savedUid)
             messagesByConv.clear()
             messagesByConv.putAll(cachedMsgs)
             val hasPin = secureStore.hasPin()
@@ -217,16 +228,19 @@ class VestenViewModel : ViewModel() {
                 userId = savedUid,
                 handle = secureStore.handle.orEmpty(),
                 conversations = cachedConvs,
+                moments = cachedMoments,
                 unreadChats = cachedConvs.sumOf { it.unread },
                 activeThemeId = themeId,
                 customThemes = customThemes,
                 bubbleStyle = bubbleStyle,
                 chatThemes = chatThemes,
+                refreshRateSec = refreshRateSec,
                 pinEnabled = hasPin,
                 pinLocked = hasPin,
             )
             refreshAll()
             startRealtime()
+            startSyncLoop()
             syncFcmToken()
         } else {
             _state.value = _state.value.copy(
@@ -236,6 +250,7 @@ class VestenViewModel : ViewModel() {
                 customThemes = customThemes,
                 bubbleStyle = bubbleStyle,
                 chatThemes = chatThemes,
+                refreshRateSec = refreshRateSec,
                 pinEnabled = secureStore.hasPin(),
                 pinLocked = false,
             )
@@ -270,8 +285,21 @@ class VestenViewModel : ViewModel() {
             onAppResumed()
             if (_state.value.signedIn) {
                 refreshAll()
+                startRealtime()
+                startSyncLoop()
                 syncFcmToken()
             }
+        } else {
+            syncJob?.cancel()
+        }
+    }
+
+    fun setRefreshRate(seconds: Int) {
+        val clamped = seconds.coerceIn(2, 15)
+        store?.refreshRateSec = clamped
+        _state.value = _state.value.copy(refreshRateSec = clamped)
+        if (_state.value.signedIn && AppVisibility.inForeground) {
+            startSyncLoop()
         }
     }
 
@@ -466,7 +494,8 @@ class VestenViewModel : ViewModel() {
                 val backup = auth.keyBackup ?: error("Missing key backup")
                 val unlockedRing = vestenUnwrapKeyRing(backup, derived.wrapKey)
                 persistSession(token, auth.user.id, auth.user.handle, unlockedRing)
-                val (cachedConvs, cachedMsgs) = chatCache?.load(auth.user.id) ?: (emptyList<ConversationView>() to emptyMap())
+                val (cachedConvs, cachedMsgs, cachedMoments) = chatCache?.loadAll(auth.user.id)
+                    ?: Triple(emptyList(), emptyMap(), emptyList())
                 messagesByConv.clear()
                 messagesByConv.putAll(cachedMsgs)
                 _state.value = _state.value.copy(
@@ -475,10 +504,12 @@ class VestenViewModel : ViewModel() {
                     userId = auth.user.id,
                     handle = auth.user.handle,
                     conversations = cachedConvs,
+                    moments = cachedMoments,
                     unreadChats = cachedConvs.sumOf { it.unread },
                 )
                 refreshAll()
                 startRealtime()
+                startSyncLoop()
                 syncFcmToken()
             }.onFailure { err ->
                 _state.value = _state.value.copy(busy = false, error = err.message ?: "Sign in failed.")
@@ -593,6 +624,7 @@ class VestenViewModel : ViewModel() {
             api.logout()
             ws?.close(1000, "logout")
             wsJob?.cancel()
+            syncJob?.cancel()
             AppVisibility.wsConnected = false
             AppVisibility.activeConversationId = null
             api.token = null
@@ -614,134 +646,173 @@ class VestenViewModel : ViewModel() {
 
     fun refreshAll() {
         val currentRing = ring ?: return
+        if (refreshInFlight) {
+            refreshQueued = true
+            return
+        }
+        refreshInFlight = true
+        _state.value = _state.value.copy(isSyncing = true)
         viewModelScope.launch {
-            runCatching {
-                val me = api.me()
-                val myProfile = me.profile?.let {
-                    runCatching { vestenDecryptProfile(currentRing.profileKey, CipherEnvelope(it.ciphertext, it.nonce)) }.getOrNull()
-                }
-                val friendsResp = api.friends()
-                val friendViews = friendsResp.friends.map { f ->
-                    if (f.needsMyKey) {
-                        runCatching {
-                            val wrapped = vestenWrapKeyFor(currentRing.profileKey, f.pubBox)
-                            api.shareProfileKey(f.id, wrapped)
+            try {
+                runCatching {
+                    val result = withContext(Dispatchers.IO) {
+                        val (me, friendsResp, rawConvs, momentsPage, rawPlans, notifsPair) = coroutineScope {
+                            val meDef = async { api.me() }
+                            val friendsDef = async { api.friends() }
+                            val convsDef = async { api.conversations() }
+                            val momentsDef = async { api.moments(30) }
+                            val plansDef = async { api.plans() }
+                            val notifsDef = async { api.notifications() }
+                            SyncBundle(
+                                me = meDef.await(),
+                                friends = friendsDef.await(),
+                                convs = convsDef.await(),
+                                moments = momentsDef.await(),
+                                plans = plansDef.await(),
+                                notifs = notifsDef.await(),
+                            )
                         }
-                    }
-                    var fKey: String? = null
-                    val profile = if (f.wrappedKey != null && f.profile != null) {
-                        runCatching {
-                            fKey = vestenUnwrapKeyFor(f.wrappedKey, currentRing.boxPublicKey, currentRing.boxPrivateKey)
-                            vestenDecryptProfile(fKey!!, CipherEnvelope(f.profile.ciphertext, f.profile.nonce))
-                        }.getOrNull()
-                    } else null
-                    FriendView(
-                        id = f.id, handle = f.handle,
-                        displayName = profile?.displayName?.ifBlank { f.handle } ?: f.handle,
-                        bio = profile?.bio.orEmpty(), status = profile?.status.orEmpty(),
-                        pubBox = f.pubBox, pubSign = f.pubSign, online = f.online,
-                        lastSeenAt = f.lastSeenAt,
-                        innerCircle = f.innerCircle, avatarMediaId = f.avatarMediaId, profileKeyB64 = fKey,
-                    )
-                }
-                val friendMap = friendViews.associateBy { it.id }
-                val rawConvs = api.conversations()
-                val convViews = rawConvs.mapNotNull { c ->
-                    val key = runCatching { vestenUnwrapKeyFor(c.wrappedKey, currentRing.boxPublicKey, currentRing.boxPrivateKey) }.getOrNull()
-                        ?: return@mapNotNull null
-                    val other = c.members.firstOrNull { it.id != me.id }
-                    val meta = if (c.type == "crew" && c.meta != null) {
-                        runCatching { vestenDecryptCrewMeta(key, CipherEnvelope(c.meta.ciphertext, c.meta.nonce)) }.getOrNull()
-                    } else null
-                    val title = if (c.type == "crew") meta?.name?.ifBlank { "Crew" } ?: "Crew"
-                    else other?.let { friendMap[it.id]?.displayName ?: "@${it.handle}" } ?: "Direct message"
-                    val preview = c.lastMessage?.let { lm ->
-                        if (lm.deleted) "Message removed"
-                        else if (lm.ciphertext != null && lm.nonce != null) {
-                            runCatching {
-                                val p = vestenDecryptMessage(key, CipherEnvelope(lm.ciphertext, lm.nonce))
-                                if (p.kind == "media") "Shared ${p.mediaKind ?: "media"}" else p.text
-                            }.getOrDefault("Encrypted message")
-                        } else ""
-                    } ?: "Start a conversation"
-                    val memberViews = c.members.map {
-                        ConversationMemberView(
-                            id = it.id,
-                            handle = it.handle,
-                            role = it.role,
-                            online = it.online,
-                            lastSeenAt = it.lastSeenAt,
-                            lastReadAt = it.lastReadAt,
+                        val myProfile = me.profile?.let {
+                            runCatching { vestenDecryptProfile(currentRing.profileKey, CipherEnvelope(it.ciphertext, it.nonce)) }.getOrNull()
+                        }
+                        val friendViews = friendsResp.friends.map { f ->
+                            if (f.needsMyKey) {
+                                runCatching {
+                                    val wrapped = vestenWrapKeyFor(currentRing.profileKey, f.pubBox)
+                                    api.shareProfileKey(f.id, wrapped)
+                                }
+                            }
+                            var fKey: String? = null
+                            val profile = if (f.wrappedKey != null && f.profile != null) {
+                                runCatching {
+                                    fKey = vestenUnwrapKeyFor(f.wrappedKey, currentRing.boxPublicKey, currentRing.boxPrivateKey)
+                                    vestenDecryptProfile(fKey!!, CipherEnvelope(f.profile.ciphertext, f.profile.nonce))
+                                }.getOrNull()
+                            } else null
+                            FriendView(
+                                id = f.id, handle = f.handle,
+                                displayName = profile?.displayName?.ifBlank { f.handle } ?: f.handle,
+                                bio = profile?.bio.orEmpty(), status = profile?.status.orEmpty(),
+                                pubBox = f.pubBox, pubSign = f.pubSign, online = f.online,
+                                lastSeenAt = f.lastSeenAt,
+                                innerCircle = f.innerCircle, avatarMediaId = f.avatarMediaId, profileKeyB64 = fKey,
+                            )
+                        }
+                        val friendMap = friendViews.associateBy { it.id }
+                        val convViews = rawConvs.mapNotNull { c ->
+                            val key = runCatching { vestenUnwrapKeyFor(c.wrappedKey, currentRing.boxPublicKey, currentRing.boxPrivateKey) }.getOrNull()
+                                ?: return@mapNotNull null
+                            val other = c.members.firstOrNull { it.id != me.id }
+                            val meta = if (c.type == "crew" && c.meta != null) {
+                                runCatching { vestenDecryptCrewMeta(key, CipherEnvelope(c.meta.ciphertext, c.meta.nonce)) }.getOrNull()
+                            } else null
+                            val title = if (c.type == "crew") meta?.name?.ifBlank { "Crew" } ?: "Crew"
+                            else other?.let { friendMap[it.id]?.displayName ?: "@${it.handle}" } ?: "Direct message"
+                            val preview = c.lastMessage?.let { lm ->
+                                if (lm.deleted) "Message removed"
+                                else if (lm.ciphertext != null && lm.nonce != null) {
+                                    runCatching {
+                                        val p = vestenDecryptMessage(key, CipherEnvelope(lm.ciphertext, lm.nonce))
+                                        if (p.kind == "media") "Shared ${p.mediaKind ?: "media"}" else p.text
+                                    }.getOrDefault("Encrypted message")
+                                } else ""
+                            } ?: "Start a conversation"
+                            val memberViews = c.members.map {
+                                ConversationMemberView(
+                                    id = it.id,
+                                    handle = it.handle,
+                                    role = it.role,
+                                    online = it.online,
+                                    lastSeenAt = it.lastSeenAt,
+                                    lastReadAt = it.lastReadAt,
+                                )
+                            }
+                            ConversationView(
+                                id = c.id, type = c.type, role = c.role, keyB64 = key, title = title,
+                                note = meta?.note.orEmpty(),
+                                subtitle = if (c.type == "crew") "${c.members.size} members" else "@${other?.handle.orEmpty()}",
+                                preview = preview, unread = c.unread, online = other?.online ?: false,
+                                otherUserId = other?.id,
+                                otherLastSeenAt = other?.lastSeenAt,
+                                peerLastReadAt = computePeerLastReadAt(memberViews, me.id),
+                                disappearSeconds = c.disappearSeconds,
+                                pinnedMessageId = c.pinnedMessageId,
+                                myReadReceiptsEnabled = c.myReadReceiptsEnabled,
+                                myTypingVisible = c.myTypingVisible,
+                                myWallpaperMediaId = c.myWallpaperMediaId,
+                                members = memberViews,
+                            )
+                        }
+                        val momentViews = decryptMoments(momentsPage.items, currentRing)
+                        val convMap = convViews.associateBy { it.id }
+                        val planViews = rawPlans.mapNotNull { p ->
+                            val conv = convMap[p.conversationId] ?: return@mapNotNull null
+                            val data = runCatching { vestenDecryptPlan(conv.keyB64, CipherEnvelope(p.ciphertext, p.nonce)) }.getOrNull()
+                                ?: return@mapNotNull null
+                            var myRsvp: String? = null
+                            var going = 0
+                            var maybe = 0
+                            var cant = 0
+                            p.rsvps.forEach { r ->
+                                val s = runCatching { vestenDecryptRsvp(conv.keyB64, CipherEnvelope(r.ciphertext, r.nonce)) }.getOrNull()
+                                when (s) {
+                                    "going" -> going += 1
+                                    "maybe" -> maybe += 1
+                                    "cant" -> cant += 1
+                                }
+                                if (r.userId == me.id) myRsvp = s
+                            }
+                            PlanView(p.id, p.conversationId, conv.title, conv.keyB64, data.title, data.startsAt, data.location, data.notes, myRsvp, going, maybe, cant)
+                        }
+                        DecryptedRefresh(
+                            me = me,
+                            myProfile = myProfile,
+                            friendsResp = friendsResp,
+                            friendViews = friendViews,
+                            convViews = convViews,
+                            momentViews = momentViews,
+                            momentsNextToken = momentsPage.nextPageToken,
+                            planViews = planViews,
+                            notifs = notifsPair.first,
+                            unreadNotifs = notifsPair.second,
                         )
                     }
-                    ConversationView(
-                        id = c.id, type = c.type, role = c.role, keyB64 = key, title = title,
-                        note = meta?.note.orEmpty(),
-                        subtitle = if (c.type == "crew") "${c.members.size} members" else "@${other?.handle.orEmpty()}",
-                        preview = preview, unread = c.unread, online = other?.online ?: false,
-                        otherUserId = other?.id,
-                        otherLastSeenAt = other?.lastSeenAt,
-                        peerLastReadAt = computePeerLastReadAt(memberViews, me.id),
-                        disappearSeconds = c.disappearSeconds,
-                        pinnedMessageId = c.pinnedMessageId,
-                        myReadReceiptsEnabled = c.myReadReceiptsEnabled,
-                        myTypingVisible = c.myTypingVisible,
-                        myWallpaperMediaId = c.myWallpaperMediaId,
-                        members = memberViews,
+                    _state.value = _state.value.copy(
+                        userId = result.me.id, handle = result.me.handle,
+                        handleChangeAllowedAt = result.me.handleChangeAllowedAt,
+                        avatarMediaId = result.me.avatarMediaId,
+                        displayName = result.myProfile?.displayName?.ifBlank { result.me.handle } ?: result.me.handle,
+                        bio = result.myProfile?.bio.orEmpty(), status = result.myProfile?.status.orEmpty(),
+                        createdAt = result.me.createdAt, settings = result.me.settings, stepUpActive = result.me.stepUp,
+                        friends = result.friendViews, incoming = result.friendsResp.incoming, outgoing = result.friendsResp.outgoing,
+                        conversations = result.convViews, moments = result.momentViews, momentsNextToken = result.momentsNextToken,
+                        plans = result.planViews, notifications = result.notifs, unreadNotifications = result.unreadNotifs,
+                        unreadChats = result.convViews.sumOf { it.unread },
                     )
-                }
-                val momentsPage = api.moments(30)
-                val momentViews = decryptMoments(momentsPage.items, currentRing)
-                val rawPlans = api.plans()
-                val convMap = convViews.associateBy { it.id }
-                val planViews = rawPlans.mapNotNull { p ->
-                    val conv = convMap[p.conversationId] ?: return@mapNotNull null
-                    val data = runCatching { vestenDecryptPlan(conv.keyB64, CipherEnvelope(p.ciphertext, p.nonce)) }.getOrNull()
-                        ?: return@mapNotNull null
-                    var myRsvp: String? = null
-                    var going = 0
-                    var maybe = 0
-                    var cant = 0
-                    p.rsvps.forEach { r ->
-                        val s = runCatching { vestenDecryptRsvp(conv.keyB64, CipherEnvelope(r.ciphertext, r.nonce)) }.getOrNull()
-                        when (s) {
-                            "going" -> going += 1
-                            "maybe" -> maybe += 1
-                            "cant" -> cant += 1
+                    val ctx = appContext
+                    if (ctx != null) {
+                        store?.cachedUnreadCount = result.convViews.sumOf { it.unread }
+                        VestenWidgetProvider.updateAll(ctx)
+                    }
+                    persistChatCache(result.me.id, result.convViews, result.momentViews)
+                    result.me.avatarMediaId?.let { mid -> fetchMediaBlob(mid, currentRing.profileKey, isAvatar = true, ownerId = result.me.id) }
+                    result.friendViews.forEach { f ->
+                        if (f.avatarMediaId != null && f.profileKeyB64 != null) {
+                            fetchMediaBlob(f.avatarMediaId, f.profileKeyB64, isAvatar = true, ownerId = f.id)
                         }
-                        if (r.userId == me.id) myRsvp = s
                     }
-                    PlanView(p.id, p.conversationId, conv.title, conv.keyB64, data.title, data.startsAt, data.location, data.notes, myRsvp, going, maybe, cant)
-                }
-                val (notifs, unreadNotifs) = api.notifications()
-                _state.value = _state.value.copy(
-                    userId = me.id, handle = me.handle,
-                    handleChangeAllowedAt = me.handleChangeAllowedAt,
-                    avatarMediaId = me.avatarMediaId,
-                    displayName = myProfile?.displayName?.ifBlank { me.handle } ?: me.handle,
-                    bio = myProfile?.bio.orEmpty(), status = myProfile?.status.orEmpty(),
-                    createdAt = me.createdAt, settings = me.settings, stepUpActive = me.stepUp,
-                    friends = friendViews, incoming = friendsResp.incoming, outgoing = friendsResp.outgoing,
-                    conversations = convViews, moments = momentViews, momentsNextToken = momentsPage.nextPageToken,
-                    plans = planViews, notifications = notifs, unreadNotifications = unreadNotifs,
-                    unreadChats = convViews.sumOf { it.unread },
-                )
-                val ctx = appContext
-                if (ctx != null) {
-                    store?.cachedUnreadCount = convViews.sumOf { it.unread }
-                    VestenWidgetProvider.updateAll(ctx)
-                }
-                persistChatCache(me.id, convViews)
-                me.avatarMediaId?.let { mid -> fetchMediaBlob(mid, currentRing.profileKey, isAvatar = true, ownerId = me.id) }
-                friendViews.forEach { f ->
-                    if (f.avatarMediaId != null && f.profileKeyB64 != null) {
-                        fetchMediaBlob(f.avatarMediaId, f.profileKeyB64, isAvatar = true, ownerId = f.id)
+                    result.momentViews.forEach { m ->
+                        m.attachments.forEach { att ->
+                            if (att.kind == "image") fetchMediaBlob(att.id, m.postKeyB64, isAvatar = false, ownerId = att.id)
+                        }
                     }
                 }
-                momentViews.forEach { m ->
-                    m.attachments.forEach { att ->
-                        if (att.kind == "image") fetchMediaBlob(att.id, m.postKeyB64, isAvatar = false, ownerId = att.id)
-                    }
+            } finally {
+                refreshInFlight = false
+                _state.value = _state.value.copy(isSyncing = false)
+                if (refreshQueued) {
+                    refreshQueued = false
+                    refreshAll()
                 }
             }
         }
@@ -839,13 +910,39 @@ class VestenViewModel : ViewModel() {
 
     private fun mergeMessages(existing: List<MessageView>, serverMessages: List<MessageView>): List<MessageView> {
         val serverIds = serverMessages.map { it.id }.toSet()
-        val stillPending = existing.filter { it.pending && it.id !in serverIds }
+        val stillPending = existing.filter { (it.pending || it.failed) && it.id !in serverIds }
         val existingById = existing.associateBy { it.id }
         val mergedServer = serverMessages.map { srv ->
             val old = existingById[srv.id]
-            if (old != null && srv.kind == "media" && srv.mediaId == null) old.copy(pending = false) else srv
+            val delivered = srv.deliveredAt ?: old?.deliveredAt
+            if (old != null && srv.kind == "media" && srv.mediaId == null) {
+                old.copy(pending = false, failed = false, deliveredAt = delivered)
+            } else {
+                srv.copy(deliveredAt = delivered, failed = false)
+            }
         }
         return (mergedServer + stillPending).sortedBy { parseIsoMillis(it.createdAt) ?: Long.MAX_VALUE }
+    }
+
+    private fun applyDeliveredReceipt(conversationId: String, recipientId: String, deliveredAt: String) {
+        if (recipientId == _state.value.userId) return
+        val deliveredMs = parseIsoMillis(deliveredAt) ?: return
+        val current = messagesByConv[conversationId].orEmpty()
+        if (current.isEmpty()) return
+        var changed = false
+        val updated = current.map { m ->
+            if (!m.mine || m.deleted || !m.deliveredAt.isNullOrBlank()) m
+            else {
+                val createdMs = parseIsoMillis(m.createdAt)
+                if (createdMs != null && createdMs <= deliveredMs) {
+                    changed = true
+                    m.copy(deliveredAt = deliveredAt)
+                } else m
+            }
+        }
+        if (changed) {
+            storeThreadMessages(conversationId, updated)
+        }
     }
 
     private fun updateConversationPreview(conversationId: String, preview: String) {
@@ -873,10 +970,14 @@ class VestenViewModel : ViewModel() {
     private fun persistChatCache(
         userId: String = _state.value.userId,
         conversations: List<ConversationView> = _state.value.conversations,
+        moments: List<MomentView> = _state.value.moments,
     ) {
         if (userId.isBlank()) return
         val snapshot = messagesByConv.toMap()
-        chatCache?.save(userId, conversations, snapshot)
+        val cacheRef = chatCache ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            cacheRef.save(userId, conversations, snapshot, moments)
+        }
     }
 
     private fun storeThreadMessages(conversationId: String, messages: List<MessageView>, updateActive: Boolean = true) {
@@ -891,8 +992,10 @@ class VestenViewModel : ViewModel() {
         val conv = _state.value.conversations.firstOrNull { it.id == conversationId } ?: return
         viewModelScope.launch {
             runCatching {
-                val page = api.messages(conversationId, 50)
-                val views = decodeMessages(page.messages, conv)
+                val (page, views) = withContext(Dispatchers.IO) {
+                    val p = api.messages(conversationId, 50)
+                    p to decodeMessages(p.messages, conv)
+                }
                 val existing = messagesByConv[conversationId].orEmpty()
                 val merged = mergeMessages(existing, views)
                 messagesByConv[conversationId] = merged
@@ -919,25 +1022,32 @@ class VestenViewModel : ViewModel() {
             activeConversationId = conversationId,
             messages = cached,
             messagesNextToken = null,
+            isSyncing = true,
         )
         viewModelScope.launch {
-            runCatching {
-                val page = api.messages(conversationId, 50)
-                val views = decodeMessages(page.messages, conv)
-                val merged = mergeMessages(messagesByConv[conversationId].orEmpty(), views)
-                messagesByConv[conversationId] = merged
-                if (_state.value.activeConversationId == conversationId) {
-                    _state.value = _state.value.copy(messages = merged, messagesNextToken = page.nextPageToken)
+            try {
+                runCatching {
+                    val (page, views) = withContext(Dispatchers.IO) {
+                        val p = api.messages(conversationId, 50)
+                        p to decodeMessages(p.messages, conv)
+                    }
+                    val merged = mergeMessages(messagesByConv[conversationId].orEmpty(), views)
+                    messagesByConv[conversationId] = merged
+                    if (_state.value.activeConversationId == conversationId) {
+                        _state.value = _state.value.copy(messages = merged, messagesNextToken = page.nextPageToken)
+                    }
+                    views.forEach { m ->
+                        if (m.mediaId != null && m.mediaKind == "image") fetchMediaBlob(m.mediaId, conv.keyB64, false, m.mediaId)
+                    }
+                    withContext(Dispatchers.IO) { api.markRead(conversationId) }
+                    val clearedConvs = _state.value.conversations.map {
+                        if (it.id == conversationId) it.copy(unread = 0) else it
+                    }
+                    _state.value = _state.value.copy(conversations = clearedConvs, unreadChats = clearedConvs.sumOf { it.unread })
+                    persistChatCache(conversations = clearedConvs)
                 }
-                views.forEach { m ->
-                    if (m.mediaId != null && m.mediaKind == "image") fetchMediaBlob(m.mediaId, conv.keyB64, false, m.mediaId)
-                }
-                api.markRead(conversationId)
-                val clearedConvs = _state.value.conversations.map {
-                    if (it.id == conversationId) it.copy(unread = 0) else it
-                }
-                _state.value = _state.value.copy(conversations = clearedConvs, unreadChats = clearedConvs.sumOf { it.unread })
-                persistChatCache(conversations = clearedConvs)
+            } finally {
+                _state.value = _state.value.copy(isSyncing = false)
             }
         }
     }
@@ -964,7 +1074,7 @@ class VestenViewModel : ViewModel() {
         }
     }
 
-    private fun decodeMessages(raw: List<tech.vesten.app.data.RawMessageDto>, conv: ConversationView): List<MessageView> {
+    private fun decodeMessages(raw: List<RawMessageDto>, conv: ConversationView): List<MessageView> {
         val friendMap = _state.value.friends.associate { it.id to it.handle }
         return raw.map { m ->
             val p = if (!m.deleted && m.ciphertext != null && m.nonce != null) {
@@ -981,9 +1091,19 @@ class VestenViewModel : ViewModel() {
                 text = if (m.deleted) "Message removed" else p?.text ?: "Encrypted message",
                 mediaId = p?.mediaId, mediaName = p?.mediaName, mediaMime = p?.mediaMime,
                 mediaKind = p?.mediaKind, mediaSize = p?.mediaSize?.toLong(),
-                createdAt = m.createdAt, editedAt = m.editedAt, deleted = m.deleted, reactions = reactions,
+                createdAt = m.createdAt, deliveredAt = m.deliveredAt, editedAt = m.editedAt,
+                deleted = m.deleted, reactions = reactions,
             )
         }
+    }
+
+    fun retryMessage(conversationId: String, message: MessageView) {
+        if (message.kind != "text" || message.text.isBlank()) return
+        storeThreadMessages(
+            conversationId,
+            messagesByConv[conversationId].orEmpty().filterNot { it.id == message.id },
+        )
+        sendMessage(conversationId, message.text, message.replyToId)
     }
 
     fun sendMessage(conversationId: String, text: String, replyToId: String? = null) {
@@ -1000,26 +1120,36 @@ class VestenViewModel : ViewModel() {
             kind = "text",
             text = body,
             createdAt = nowIsoUtc(),
+            deliveredAt = null,
             editedAt = null,
             deleted = false,
             pending = true,
+            failed = false,
         )
         storeThreadMessages(conversationId, messagesByConv[conversationId].orEmpty() + optimistic)
         updateConversationPreview(conversationId, body)
         viewModelScope.launch {
             runCatching {
-                val env = vestenEncryptMessage(conv.keyB64, body)
-                val raw = api.sendMessage(conversationId, messageId, env.ciphertext, env.nonce, replyToId)
-                val confirmed = optimistic.copy(createdAt = raw.createdAt.ifBlank { optimistic.createdAt }, pending = false)
+                val raw = withContext(Dispatchers.IO) {
+                    val env = vestenEncryptMessage(conv.keyB64, body)
+                    api.sendMessage(conversationId, messageId, env.ciphertext, env.nonce, replyToId)
+                }
+                val confirmed = optimistic.copy(
+                    createdAt = raw.createdAt.ifBlank { optimistic.createdAt },
+                    deliveredAt = raw.deliveredAt,
+                    pending = false,
+                    failed = false,
+                )
                 storeThreadMessages(
                     conversationId,
                     messagesByConv[conversationId].orEmpty().map { if (it.id == messageId) confirmed else it },
                 )
-                refreshActiveConversation(conversationId)
             }.onFailure { err ->
                 storeThreadMessages(
                     conversationId,
-                    messagesByConv[conversationId].orEmpty().filterNot { it.id == messageId },
+                    messagesByConv[conversationId].orEmpty().map {
+                        if (it.id == messageId) it.copy(pending = false, failed = true) else it
+                    },
                 )
                 _state.value = _state.value.copy(error = err.message ?: "Failed to send message.")
             }
@@ -1066,13 +1196,14 @@ class VestenViewModel : ViewModel() {
                 val confirmed = optimistic.copy(
                     mediaId = mediaId,
                     createdAt = raw.createdAt.ifBlank { optimistic.createdAt },
+                    deliveredAt = raw.deliveredAt,
                     pending = false,
+                    failed = false,
                 )
                 storeThreadMessages(
                     conversationId,
                     messagesByConv[conversationId].orEmpty().map { if (it.id == messageId) confirmed else it },
                 )
-                refreshActiveConversation(conversationId)
             }.onFailure { err ->
                 val cleanedCache = _state.value.mediaCache - tempMediaId
                 storeThreadMessages(
@@ -1786,6 +1917,23 @@ class VestenViewModel : ViewModel() {
         }
     }
 
+    private fun startSyncLoop() {
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch {
+            while (_state.value.signedIn && AppVisibility.inForeground) {
+                val intervalMs = _state.value.refreshRateSec.coerceIn(2, 15) * 1000L
+                val waitMs = if (_state.value.connected) maxOf(intervalMs * 6L, 18_000L) else intervalMs
+                delay(waitMs)
+                if (!_state.value.signedIn || !AppVisibility.inForeground) break
+                val activeId = _state.value.activeConversationId
+                if (!_state.value.connected && activeId != null) {
+                    refreshActiveConversation(activeId)
+                }
+                refreshAll()
+            }
+        }
+    }
+
     private fun startRealtime() {
         wsJob?.cancel()
         wsJob = viewModelScope.launch {
@@ -1801,6 +1949,8 @@ class VestenViewModel : ViewModel() {
                                 val convId = ev.conversationId
                                 if (ev.type == "conversation:read" && convId != null && ev.userId != null && ev.readAt != null) {
                                     applyReadReceipt(convId, ev.userId, ev.readAt)
+                                } else if (ev.type == "conversation:delivered" && convId != null && ev.userId != null && ev.deliveredAt != null) {
+                                    applyDeliveredReceipt(convId, ev.userId, ev.deliveredAt)
                                 } else if (ev.type == "presence" && ev.userId != null && ev.online != null) {
                                     val uid = ev.userId
                                     val isOnline = ev.online
@@ -1822,23 +1972,59 @@ class VestenViewModel : ViewModel() {
                                         ev.type == "message:new" -> {
                                             val fromSelf = ev.userId != null && ev.userId == _state.value.userId
                                             val viewingThisConv = AppVisibility.inForeground && convId != null && convId == _state.value.activeConversationId
-                                            if (convId != null && convId == _state.value.activeConversationId) {
-                                                refreshActiveConversation(convId)
+                                            val targetConv = convId?.let { id -> _state.value.conversations.firstOrNull { it.id == id } }
+                                            if (convId != null && ev.message != null && targetConv != null) {
+                                                viewModelScope.launch {
+                                                    val decoded = withContext(Dispatchers.IO) {
+                                                        decodeMessages(listOf(ev.message), targetConv).firstOrNull()
+                                                    }
+                                                    if (decoded != null) {
+                                                        val existing = messagesByConv[convId].orEmpty()
+                                                        val merged = mergeMessages(existing, listOf(decoded))
+                                                        messagesByConv[convId] = merged
+                                                        if (_state.value.activeConversationId == convId) {
+                                                            _state.value = _state.value.copy(messages = merged)
+                                                        }
+                                                        val preview = if (decoded.kind == "media") "Shared ${decoded.mediaKind ?: "media"}" else decoded.text
+                                                        val updatedConvs = _state.value.conversations.map { c ->
+                                                            if (c.id == convId) {
+                                                                c.copy(
+                                                                    preview = preview,
+                                                                    unread = if (!fromSelf && !viewingThisConv) c.unread + 1 else c.unread,
+                                                                )
+                                                            } else c
+                                                        }
+                                                        _state.value = _state.value.copy(
+                                                            conversations = updatedConvs,
+                                                            unreadChats = updatedConvs.sumOf { it.unread },
+                                                        )
+                                                        persistChatCache(conversations = updatedConvs)
+                                                        if (decoded.mediaId != null && decoded.mediaKind == "image") {
+                                                            fetchMediaBlob(decoded.mediaId, targetConv.keyB64, false, decoded.mediaId)
+                                                        }
+                                                    }
+                                                    if (!fromSelf) {
+                                                        withContext(Dispatchers.IO) {
+                                                            runCatching { api.markDelivered(convId) }
+                                                            if (viewingThisConv) runCatching { api.markRead(convId) }
+                                                        }
+                                                    }
+                                                }
+                                            } else if (convId != null) {
+                                                if (convId == _state.value.activeConversationId) {
+                                                    refreshActiveConversation(convId)
+                                                } else {
+                                                    refreshAll()
+                                                }
+                                                if (!fromSelf) {
+                                                    viewModelScope.launch(Dispatchers.IO) {
+                                                        runCatching { api.markDelivered(convId) }
+                                                    }
+                                                }
                                             }
                                             if (!fromSelf && !viewingThisConv) {
-                                                if (convId != null) {
-                                                    val bumped = _state.value.conversations.map { c ->
-                                                        if (c.id == convId) c.copy(unread = c.unread + 1) else c
-                                                    }
-                                                    _state.value = _state.value.copy(
-                                                        conversations = bumped,
-                                                        unreadChats = bumped.sumOf { it.unread },
-                                                    )
-                                                }
                                                 appContext?.let { ctx ->
-                                                    val convTitle = convId?.let { id ->
-                                                        _state.value.conversations.firstOrNull { it.id == id }?.title
-                                                    }
+                                                    val convTitle = targetConv?.title
                                                     val sender = ev.senderHandle?.takeIf { it.isNotBlank() }
                                                     val title = when {
                                                         !sender.isNullOrBlank() -> "@$sender"
@@ -1858,11 +2044,9 @@ class VestenViewModel : ViewModel() {
                                                     )
                                                 }
                                             }
-                                            refreshAll()
                                         }
                                         ev.type.startsWith("message:") && convId != null && convId == _state.value.activeConversationId -> {
                                             refreshActiveConversation(convId)
-                                            refreshAll()
                                         }
                                         ev.type == "notification" -> {
                                             _state.value = _state.value.copy(unreadNotifications = _state.value.unreadNotifications + 1)
@@ -1897,13 +2081,36 @@ class VestenViewModel : ViewModel() {
                         _state.value = _state.value.copy(connected = true)
                     }
                 }
-                delay(5000)
+                delay(2000)
             }
         }
     }
 
     override fun onCleared() {
+        syncJob?.cancel()
         ws?.close(1000, "closed")
         super.onCleared()
     }
 }
+
+private data class SyncBundle(
+    val me: tech.vesten.app.data.MeUserDto,
+    val friends: tech.vesten.app.data.FriendsResponseDto,
+    val convs: List<tech.vesten.app.data.RawConversationDto>,
+    val moments: tech.vesten.app.data.MomentsPageDto,
+    val plans: List<tech.vesten.app.data.RawPlanDto>,
+    val notifs: Pair<List<NotificationItemDto>, Int>,
+)
+
+private data class DecryptedRefresh(
+    val me: tech.vesten.app.data.MeUserDto,
+    val myProfile: ProfileData?,
+    val friendsResp: tech.vesten.app.data.FriendsResponseDto,
+    val friendViews: List<FriendView>,
+    val convViews: List<ConversationView>,
+    val momentViews: List<MomentView>,
+    val momentsNextToken: String?,
+    val planViews: List<PlanView>,
+    val notifs: List<NotificationItemDto>,
+    val unreadNotifs: Int,
+)

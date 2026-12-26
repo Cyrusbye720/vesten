@@ -59,6 +59,12 @@ class VestenStore(context: Context) {
             prefs.edit().putInt("cached_unread_count", value.coerceAtLeast(0)).apply()
         }
 
+    var refreshRateSec: Int
+        get() = prefs.getInt("refresh_rate_sec", 2).coerceIn(2, 15)
+        set(value) {
+            prefs.edit().putInt("refresh_rate_sec", value.coerceIn(2, 15)).apply()
+        }
+
     fun loadSavedAccounts(): List<SavedAccountDto> {
         val raw = prefs.getString("saved_accounts_json", null) ?: return emptyList()
         return runCatching { json.decodeFromString<List<SavedAccountDto>>(raw) }.getOrDefault(emptyList())

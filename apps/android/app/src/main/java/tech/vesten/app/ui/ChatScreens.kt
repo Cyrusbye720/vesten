@@ -47,25 +47,35 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -91,6 +101,8 @@ import tech.vesten.app.ui.theme.EmeraldLive
 import tech.vesten.app.ui.theme.parseHexColor
 import kotlin.math.roundToInt
 
+private val SeenStarBlue = Color(0xFF5CD6FF)
+
 @Composable
 fun ChatsInboxScreen(
     state: UiState,
@@ -99,6 +111,7 @@ fun ChatsInboxScreen(
     onOpenCreateCrew: () -> Unit,
     onOpenJoinInvite: () -> Unit,
     onOpenUser: (String) -> Unit,
+    onRefresh: () -> Unit = {},
     applySystemBars: Boolean = true,
 ) {
     val rootModifier = Modifier
@@ -110,13 +123,24 @@ fun ChatsInboxScreen(
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.action_back)) }
             Text(stringResource(R.string.chats_title), fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (state.isSyncing) {
+                Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+                }
+            } else {
+                IconButton(onClick = onRefresh) { Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.action_refresh)) }
+            }
             IconButton(onClick = onOpenJoinInvite) { Icon(Icons.Outlined.Link, contentDescription = stringResource(R.string.chats_join_invite)) }
             IconButton(onClick = onOpenCreateCrew) { Icon(Icons.Outlined.GroupAdd, contentDescription = stringResource(R.string.chats_new_crew)) }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
         if (state.conversations.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.chats_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (state.isSyncing) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                } else {
+                    Text(stringResource(R.string.chats_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 6.dp)) {
@@ -197,8 +221,10 @@ fun ChatThreadScreen(
     onOpenCrewInfo: () -> Unit,
     onOpenChatInfo: () -> Unit = {},
     onOpenUser: (String) -> Unit,
+    onRetry: (MessageView) -> Unit = {},
 ) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val conv = state.conversations.firstOrNull { it.id == conversationId }
     var draft by remember { mutableStateOf("") }
     var replyTarget by remember { mutableStateOf<MessageView?>(null) }
@@ -215,6 +241,13 @@ fun ChatThreadScreen(
     }
     val lastOutgoingIndex = remember(visibleMessages) {
         visibleMessages.indexOfLast { it.mine && !it.deleted }
+    }
+    val showJumpToLatest by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount > 0 && lastVisible < info.totalItemsCount - 2
+        }
     }
     val headerSubtitle = when {
         conv == null -> stringResource(R.string.chats_encrypted)
@@ -269,8 +302,14 @@ fun ChatThreadScreen(
     }
 
     val lastMsgId = visibleMessages.lastOrNull()?.id
-    LaunchedEffect(conversationId, lastMsgId) {
+    val lastMsgMine = visibleMessages.lastOrNull()?.mine == true
+    LaunchedEffect(conversationId) {
         if (visibleMessages.isNotEmpty() && searchQuery.isBlank()) {
+            listState.scrollToItem(visibleMessages.size - 1)
+        }
+    }
+    LaunchedEffect(lastMsgId) {
+        if (visibleMessages.isNotEmpty() && searchQuery.isBlank() && (lastMsgMine || !showJumpToLatest)) {
             listState.scrollToItem(visibleMessages.size - 1)
         }
     }
@@ -352,12 +391,17 @@ fun ChatThreadScreen(
                     },
             ) {
                 Text(conv?.title ?: stringResource(R.string.chats_title), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    headerSubtitle,
-                    fontSize = 11.sp,
-                    color = if (conv?.type != "crew" && conv?.online == true) EmeraldLive else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        headerSubtitle,
+                        fontSize = 11.sp,
+                        color = if (conv?.type != "crew" && conv?.online == true) EmeraldLive else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                    if (state.isSyncing) {
+                        CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.6.dp, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
             }
             IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) searchQuery = "" }) { Icon(Icons.Outlined.Search, contentDescription = stringResource(R.string.action_search)) }
             IconButton(onClick = { planOpen = true }) { Icon(Icons.Outlined.CalendarMonth, contentDescription = stringResource(R.string.chats_make_plan)) }
@@ -378,137 +422,186 @@ fun ChatThreadScreen(
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
 
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (state.messagesNextToken != null && searchQuery.isBlank()) {
-                item {
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        TextButton(onClick = onLoadOlder) { Text(stringResource(R.string.chats_load_older)) }
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (visibleMessages.isEmpty() && state.isSyncing) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.primary)
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (state.messagesNextToken != null && searchQuery.isBlank()) {
+                    item {
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            TextButton(onClick = onLoadOlder) { Text(stringResource(R.string.chats_load_older)) }
+                        }
+                    }
+                }
+                itemsIndexed(visibleMessages, key = { _, it -> it.id }) { index, msg ->
+                    val replied = msg.replyToId?.let { rid -> state.messages.firstOrNull { it.id == rid } }
+                    val isLastOutgoing = index == lastOutgoingIndex
+                    val showSeen = msg.mine && !msg.deleted && !msg.pending && !msg.failed && isSeenAtOrAfter(conv?.peerLastReadAt, msg.createdAt)
+                    val showDelivered = msg.mine && !msg.deleted && !msg.pending && !msg.failed && !showSeen && !msg.deliveredAt.isNullOrBlank()
+                    SwipeToReplyRow(
+                        enabled = !msg.deleted && !msg.failed,
+                        onReply = { replyTarget = msg },
+                    ) {
+                        val style = state.bubbleStyle
+                        val accent = MaterialTheme.colorScheme.primary
+                        val defaultOther = MaterialTheme.colorScheme.surfaceVariant
+                        val outHex = chatTheme?.outgoingHex ?: style.outgoingHex
+                        val inHex = chatTheme?.incomingHex ?: style.incomingHex
+                        val outColor = remember(outHex, accent) {
+                            outHex?.let { parseHexColor(it, accent) } ?: accent
+                        }
+                        val inColor = remember(inHex, defaultOther) {
+                            inHex?.let { parseHexColor(it, defaultOther) } ?: defaultOther
+                        }
+                        val radiusVal = (chatTheme?.radiusDp ?: style.radiusDp).coerceIn(6, 24)
+                        val fontVal = (chatTheme?.fontSizeSp ?: style.fontSizeSp).coerceIn(12, 20)
+                        val corner = radiusVal.dp
+                        val tailCorner = (radiusVal / 4).coerceIn(3, 8).dp
+                        val msgFontSp = fontVal.sp
+                        val outLum = 0.2126f * outColor.red + 0.7152f * outColor.green + 0.0722f * outColor.blue
+                        val inLum = 0.2126f * inColor.red + 0.7152f * inColor.green + 0.0722f * inColor.blue
+                        val outText = if (outLum > 0.58f) Color(0xFF1A1416) else Color.White
+                        val inText = if (inLum > 0.58f) Color(0xFF1E1718) else Color(0xFFF4ECEB)
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = if (msg.mine) Alignment.End else Alignment.Start,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(
+                                    topStart = corner,
+                                    topEnd = corner,
+                                    bottomStart = if (msg.mine) corner else tailCorner,
+                                    bottomEnd = if (msg.mine) tailCorner else corner,
+                                ),
+                                color = when {
+                                    msg.mine && msg.failed -> MaterialTheme.colorScheme.errorContainer
+                                    msg.mine && msg.pending -> outColor.copy(alpha = 0.72f)
+                                    msg.mine -> outColor
+                                    else -> inColor
+                                },
+                                modifier = Modifier.widthIn(max = 290.dp).combinedClickable(
+                                    onClick = { if (msg.failed) onRetry(msg) },
+                                    onLongClick = { if (!msg.deleted) actionTarget = msg },
+                                ),
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (!msg.mine && conv?.type == "crew" && msg.senderId != null) {
+                                        Text(
+                                            "@${msg.senderHandle}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = accent,
+                                            modifier = Modifier.clickable { onOpenUser(msg.senderId) },
+                                        )
+                                    }
+                                    if (replied != null) {
+                                        Text(
+                                            stringResource(R.string.chats_replying_to, replied.text.take(40)),
+                                            fontSize = 11.sp,
+                                            color = if (msg.mine) outText.copy(alpha = 0.8f) else inText.copy(alpha = 0.72f),
+                                        )
+                                    }
+                                    if (msg.mediaId != null && msg.mediaKind == "image") {
+                                        val bytes = state.mediaCache[msg.mediaId]
+                                        val bmp = remember(bytes) { bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() } }
+                                        if (bmp != null) {
+                                            Image(
+                                                bitmap = bmp,
+                                                contentDescription = msg.mediaName,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(180.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { bytes?.let { viewingPhoto = it to (msg.mediaName ?: "photo") } },
+                                            )
+                                        } else {
+                                            Text(stringResource(R.string.chats_loading_photo), fontSize = 12.sp, color = if (msg.mine) outText else inText)
+                                        }
+                                    } else if (msg.mediaId != null) {
+                                        Text("${msg.mediaKind ?: "File"}: ${msg.mediaName ?: "attachment"}", fontSize = 13.sp, color = if (msg.mine) outText else inText)
+                                    }
+                                    if (msg.text.isNotBlank()) {
+                                        val editedLabel = stringResource(R.string.home_edited)
+                                        Text(
+                                            buildString {
+                                                append(msg.text)
+                                                if (msg.editedAt != null) append(" ($editedLabel)")
+                                            },
+                                            color = if (msg.mine && msg.failed) MaterialTheme.colorScheme.onErrorContainer else if (msg.mine) outText else inText,
+                                            fontSize = msgFontSp,
+                                            lineHeight = (fontVal + 5).sp,
+                                        )
+                                    }
+                                }
+                            }
+                            if (msg.reactions.isNotEmpty()) {
+                                Text(msg.reactions.joinToString(" ") { it.emoji }, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+                            }
+                            if (msg.mine && !msg.deleted) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                        .let { if (msg.failed) it.clickable { onRetry(msg) } else it },
+                                ) {
+                                    StarReceiptIndicator(
+                                        pending = msg.pending,
+                                        failed = msg.failed,
+                                        delivered = showDelivered,
+                                        seen = showSeen,
+                                    )
+                                    if (msg.failed) {
+                                        Text(
+                                            stringResource(R.string.presence_failed),
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    } else if (isLastOutgoing) {
+                                        val label = when {
+                                            msg.pending -> stringResource(R.string.presence_sending)
+                                            showSeen -> stringResource(R.string.presence_seen, formatShortTime(conv?.peerLastReadAt))
+                                            showDelivered -> stringResource(R.string.presence_delivered)
+                                            else -> stringResource(R.string.presence_sent)
+                                        }
+                                        Text(
+                                            label,
+                                            fontSize = 10.sp,
+                                            color = if (showSeen) SeenStarBlue else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    } else if (msg.createdAt.isNotBlank()) {
+                                        Text(
+                                            formatShortTime(msg.createdAt),
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
-            itemsIndexed(visibleMessages, key = { _, it -> it.id }) { index, msg ->
-                val replied = msg.replyToId?.let { rid -> state.messages.firstOrNull { it.id == rid } }
-                val isLastOutgoing = index == lastOutgoingIndex
-                val showSeen = isLastOutgoing && !msg.pending && isSeenAtOrAfter(conv?.peerLastReadAt, msg.createdAt)
-                SwipeToReplyRow(
-                    enabled = !msg.deleted,
-                    onReply = { replyTarget = msg },
+            if (showJumpToLatest) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        if (visibleMessages.isNotEmpty()) {
+                            scope.launch { listState.animateScrollToItem(visibleMessages.size - 1) }
+                        }
+                    },
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
                 ) {
-                    val style = state.bubbleStyle
-                    val accent = MaterialTheme.colorScheme.primary
-                    val defaultOther = MaterialTheme.colorScheme.surfaceVariant
-                    val outHex = chatTheme?.outgoingHex ?: style.outgoingHex
-                    val inHex = chatTheme?.incomingHex ?: style.incomingHex
-                    val outColor = remember(outHex, accent) {
-                        outHex?.let { parseHexColor(it, accent) } ?: accent
-                    }
-                    val inColor = remember(inHex, defaultOther) {
-                        inHex?.let { parseHexColor(it, defaultOther) } ?: defaultOther
-                    }
-                    val radiusVal = (chatTheme?.radiusDp ?: style.radiusDp).coerceIn(6, 24)
-                    val fontVal = (chatTheme?.fontSizeSp ?: style.fontSizeSp).coerceIn(12, 20)
-                    val corner = radiusVal.dp
-                    val tailCorner = (radiusVal / 4).coerceIn(3, 8).dp
-                    val msgFontSp = fontVal.sp
-                    val outLum = 0.2126f * outColor.red + 0.7152f * outColor.green + 0.0722f * outColor.blue
-                    val inLum = 0.2126f * inColor.red + 0.7152f * inColor.green + 0.0722f * inColor.blue
-                    val outText = if (outLum > 0.58f) Color(0xFF1A1416) else Color.White
-                    val inText = if (inLum > 0.58f) Color(0xFF1E1718) else Color(0xFFF4ECEB)
-
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = if (msg.mine) Alignment.End else Alignment.Start,
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(
-                                topStart = corner,
-                                topEnd = corner,
-                                bottomStart = if (msg.mine) corner else tailCorner,
-                                bottomEnd = if (msg.mine) tailCorner else corner,
-                            ),
-                            color = when {
-                                msg.mine && msg.pending -> outColor.copy(alpha = 0.72f)
-                                msg.mine -> outColor
-                                else -> inColor
-                            },
-                            modifier = Modifier.widthIn(max = 290.dp).combinedClickable(
-                                onClick = {},
-                                onLongClick = { if (!msg.deleted) actionTarget = msg },
-                            ),
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (!msg.mine && conv?.type == "crew" && msg.senderId != null) {
-                                    Text(
-                                        "@${msg.senderHandle}",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = accent,
-                                        modifier = Modifier.clickable { onOpenUser(msg.senderId) },
-                                    )
-                                }
-                                if (replied != null) {
-                                    Text(
-                                        stringResource(R.string.chats_replying_to, replied.text.take(40)),
-                                        fontSize = 11.sp,
-                                        color = if (msg.mine) outText.copy(alpha = 0.8f) else inText.copy(alpha = 0.72f),
-                                    )
-                                }
-                                if (msg.mediaId != null && msg.mediaKind == "image") {
-                                    val bytes = state.mediaCache[msg.mediaId]
-                                    val bmp = remember(bytes) { bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() } }
-                                    if (bmp != null) {
-                                        Image(
-                                            bitmap = bmp,
-                                            contentDescription = msg.mediaName,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(180.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .clickable { bytes?.let { viewingPhoto = it to (msg.mediaName ?: "photo") } },
-                                        )
-                                    } else {
-                                        Text(stringResource(R.string.chats_loading_photo), fontSize = 12.sp, color = if (msg.mine) outText else inText)
-                                    }
-                                } else if (msg.mediaId != null) {
-                                    Text("${msg.mediaKind ?: "File"}: ${msg.mediaName ?: "attachment"}", fontSize = 13.sp, color = if (msg.mine) outText else inText)
-                                }
-                                if (msg.text.isNotBlank()) {
-                                    val editedLabel = stringResource(R.string.home_edited)
-                                    Text(
-                                        buildString {
-                                            append(msg.text)
-                                            if (msg.editedAt != null) append(" ($editedLabel)")
-                                        },
-                                        color = if (msg.mine) outText else inText,
-                                        fontSize = msgFontSp,
-                                        lineHeight = (style.fontSizeSp + 5).sp,
-                                    )
-                                }
-                            }
-                        }
-                        if (msg.reactions.isNotEmpty()) {
-                            Text(msg.reactions.joinToString(" ") { it.emoji }, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
-                        }
-                        if (isLastOutgoing) {
-                            val receiptText = when {
-                                msg.pending -> stringResource(R.string.presence_sending)
-                                showSeen -> stringResource(R.string.presence_seen, formatShortTime(conv?.peerLastReadAt))
-                                else -> stringResource(R.string.presence_sent)
-                            }
-                            Text(
-                                receiptText,
-                                fontSize = 10.sp,
-                                color = if (showSeen) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                            )
-                        }
-                    }
+                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = stringResource(R.string.chats_jump_latest))
                 }
             }
         }
@@ -552,6 +645,44 @@ fun ChatThreadScreen(
                 Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.action_send), tint = if (draft.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+    }
+}
+
+@Composable
+private fun StarReceiptIndicator(
+    pending: Boolean,
+    failed: Boolean,
+    delivered: Boolean,
+    seen: Boolean,
+) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    when {
+        failed -> Icon(
+            Icons.Rounded.ErrorOutline,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(13.dp),
+        )
+        pending -> Icon(
+            Icons.Outlined.StarOutline,
+            contentDescription = null,
+            tint = muted.copy(alpha = 0.7f),
+            modifier = Modifier.size(12.dp),
+        )
+        seen -> Row(horizontalArrangement = Arrangement.spacedBy((-3).dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Star, contentDescription = null, tint = SeenStarBlue, modifier = Modifier.size(12.dp))
+            Icon(Icons.Rounded.Star, contentDescription = null, tint = SeenStarBlue, modifier = Modifier.size(12.dp))
+        }
+        delivered -> Row(horizontalArrangement = Arrangement.spacedBy((-3).dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Star, contentDescription = null, tint = muted, modifier = Modifier.size(12.dp))
+            Icon(Icons.Rounded.Star, contentDescription = null, tint = muted, modifier = Modifier.size(12.dp))
+        }
+        else -> Icon(
+            Icons.Rounded.Star,
+            contentDescription = null,
+            tint = muted.copy(alpha = 0.85f),
+            modifier = Modifier.size(12.dp),
+        )
     }
 }
 

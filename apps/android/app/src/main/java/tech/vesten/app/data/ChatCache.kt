@@ -55,21 +55,68 @@ data class CachedMessage(
     val mediaKind: String? = null,
     val mediaSize: Long? = null,
     val createdAt: String,
+    val deliveredAt: String? = null,
     val editedAt: String? = null,
     val deleted: Boolean,
     val reactions: List<CachedReaction> = emptyList(),
 )
 
 @Serializable
+data class CachedMomentComment(
+    val id: String,
+    val authorId: String,
+    val authorHandle: String,
+    val text: String,
+)
+
+@Serializable
+data class CachedMomentWarm(
+    val userId: String,
+    val handle: String,
+    val emoji: String,
+)
+
+@Serializable
+data class CachedMomentAttachment(
+    val id: String,
+    val name: String,
+    val mime: String,
+    val kind: String,
+    val size: Long,
+)
+
+@Serializable
+data class CachedMoment(
+    val id: String,
+    val authorId: String,
+    val authorHandle: String,
+    val kind: String,
+    val crewId: String? = null,
+    val audience: String,
+    val text: String,
+    val createdAt: String,
+    val editedAt: String? = null,
+    val archivedAt: String? = null,
+    val expiresAt: String? = null,
+    val postKeyB64: String,
+    val warmedByMe: Boolean,
+    val attachments: List<CachedMomentAttachment> = emptyList(),
+    val warms: List<CachedMomentWarm> = emptyList(),
+    val comments: List<CachedMomentComment> = emptyList(),
+)
+
+@Serializable
 data class ChatCachePayload(
     val conversations: List<CachedConversation> = emptyList(),
     val messagesByConv: Map<String, List<CachedMessage>> = emptyMap(),
+    val moments: List<CachedMoment> = emptyList(),
 )
 
 class ChatCache(context: Context) {
     private val rootDir = File(context.filesDir, "chat_cache")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val maxMessagesPerConversation = 80
+    private val maxMoments = 40
 
     private fun userFile(userId: String): File {
         val safe = userId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
@@ -77,30 +124,38 @@ class ChatCache(context: Context) {
     }
 
     fun load(userId: String): Pair<List<ConversationView>, Map<String, List<MessageView>>> {
-        if (userId.isBlank()) return emptyList<ConversationView>() to emptyMap()
+        val (convs, msgs, _) = loadAll(userId)
+        return convs to msgs
+    }
+
+    fun loadAll(userId: String): Triple<List<ConversationView>, Map<String, List<MessageView>>, List<MomentView>> {
+        if (userId.isBlank()) return Triple(emptyList(), emptyMap(), emptyList())
         val file = userFile(userId)
-        if (!file.exists()) return emptyList<ConversationView>() to emptyMap()
+        if (!file.exists()) return Triple(emptyList(), emptyMap(), emptyList())
         val payload = runCatching { json.decodeFromString<ChatCachePayload>(file.readText()) }.getOrNull()
-            ?: return emptyList<ConversationView>() to emptyMap()
+            ?: return Triple(emptyList(), emptyMap(), emptyList())
         val convs = payload.conversations.map { it.toView() }
         val msgs = payload.messagesByConv.mapValues { (_, list) -> list.map { it.toView() } }
-        return convs to msgs
+        val moments = payload.moments.map { it.toView() }
+        return Triple(convs, msgs, moments)
     }
 
     fun save(
         userId: String,
         conversations: List<ConversationView>,
         messagesByConv: Map<String, List<MessageView>>,
+        moments: List<MomentView> = emptyList(),
     ) {
         if (userId.isBlank()) return
         runCatching {
             rootDir.mkdirs()
             val trimmedMessages = messagesByConv.mapValues { (_, list) ->
-                list.filterNot { it.pending }.takeLast(maxMessagesPerConversation).map { it.toCached() }
+                list.filterNot { it.pending || it.failed }.takeLast(maxMessagesPerConversation).map { it.toCached() }
             }
             val payload = ChatCachePayload(
                 conversations = conversations.map { it.toCached() },
                 messagesByConv = trimmedMessages,
+                moments = moments.take(maxMoments).map { it.toCached() },
             )
             val target = userFile(userId)
             val tmp = File(rootDir, "${target.name}.tmp")
@@ -186,6 +241,7 @@ class ChatCache(context: Context) {
         mediaKind = mediaKind,
         mediaSize = mediaSize,
         createdAt = createdAt,
+        deliveredAt = deliveredAt,
         editedAt = editedAt,
         deleted = deleted,
         reactions = reactions.map { CachedReaction(it.userId, it.emoji) },
@@ -205,9 +261,49 @@ class ChatCache(context: Context) {
         mediaKind = mediaKind,
         mediaSize = mediaSize,
         createdAt = createdAt,
+        deliveredAt = deliveredAt,
         editedAt = editedAt,
         deleted = deleted,
         reactions = reactions.map { ReactionView(it.userId, it.emoji) },
         pending = false,
+        failed = false,
+    )
+
+    private fun MomentView.toCached(): CachedMoment = CachedMoment(
+        id = id,
+        authorId = authorId,
+        authorHandle = authorHandle,
+        kind = kind,
+        crewId = crewId,
+        audience = audience,
+        text = text,
+        createdAt = createdAt,
+        editedAt = editedAt,
+        archivedAt = archivedAt,
+        expiresAt = expiresAt,
+        postKeyB64 = postKeyB64,
+        warmedByMe = warmedByMe,
+        attachments = attachments.map { CachedMomentAttachment(it.id, it.name, it.mime, it.kind, it.size) },
+        warms = warms.map { CachedMomentWarm(it.userId, it.handle, it.emoji) },
+        comments = comments.map { CachedMomentComment(it.id, it.authorId, it.authorHandle, it.text) },
+    )
+
+    private fun CachedMoment.toView(): MomentView = MomentView(
+        id = id,
+        authorId = authorId,
+        authorHandle = authorHandle,
+        kind = kind,
+        crewId = crewId,
+        audience = audience,
+        text = text,
+        createdAt = createdAt,
+        editedAt = editedAt,
+        archivedAt = archivedAt,
+        expiresAt = expiresAt,
+        postKeyB64 = postKeyB64,
+        warmedByMe = warmedByMe,
+        attachments = attachments.map { MomentAttachmentView(it.id, it.name, it.mime, it.kind, it.size) },
+        warms = warms.map { MomentWarmView(it.userId, it.handle, it.emoji) },
+        comments = comments.map { MomentCommentView(it.id, it.authorId, it.authorHandle, it.text) },
     )
 }

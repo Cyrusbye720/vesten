@@ -41,6 +41,18 @@ class VestenMessagingService : FirebaseMessagingService() {
             ?: message.data["body"]
             ?: getString(if (channel == "messages") R.string.notif_new_message else R.string.notif_new_activity)
         if (channel == "messages") {
+            if (convId != null) {
+                val authToken = VestenStore(applicationContext).token
+                if (!authToken.isNullOrBlank()) {
+                    serviceScope.launch {
+                        runCatching {
+                            val api = VestenApi("https://vesten.tech")
+                            api.token = authToken
+                            api.markDelivered(convId)
+                        }
+                    }
+                }
+            }
             NotificationHelper.showMessage(applicationContext, convId, title, body)
         } else {
             val tag = message.data["tag"] ?: "activity"

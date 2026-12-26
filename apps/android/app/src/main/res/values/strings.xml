@@ -79,8 +79,12 @@
     <string name="presence_offline">Offline</string>
     <string name="presence_last_seen">Last seen %1$s</string>
     <string name="presence_seen">Seen %1$s</string>
+    <string name="presence_delivered">Delivered</string>
+    <string name="presence_failed">Failed. Tap to retry</string>
     <string name="presence_sending">Sending...</string>
     <string name="presence_sent">Sent</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="chats_jump_latest">Jump to latest</string>
     <string name="presence_members_count">%1$d members</string>
     <string name="presence_members_online">%1$d members, %2$d online</string>
 
@@ -203,6 +207,8 @@
     <string name="settings_language">Language</string>
     <string name="settings_language_desc">Choose your preferred app language.</string>
     <string name="settings_language_system">System default</string>
+    <string name="settings_refresh_rate">Sync refresh rate</string>
+    <string name="settings_refresh_desc">Controls how quickly Vesten refreshes when live connection is reconnecting.</string>
     <string name="settings_privacy">Privacy</string>
     <string name="settings_discoverable">Discoverable by handle</string>
     <string name="settings_presence">Show online status</string>

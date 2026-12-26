@@ -74,7 +74,7 @@ object NotificationHelper {
             title = title,
             body = body,
             category = NotificationCompat.CATEGORY_MESSAGE,
-            priority = NotificationCompat.PRIORITY_HIGH,
+            priority = NotificationCompat.PRIORITY_MAX,
             conversationId = conversationId,
         )
     }
@@ -160,6 +160,7 @@ object NotificationHelper {
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setSound(soundUri)
             .setVibrate(VIBRATION_PATTERN)
+            .setOnlyAlertOnce(false)
             .setAutoCancel(true)
             .setContentIntent(pi)
         if (!conversationId.isNullOrBlank() && channelId == CHANNEL_MESSAGES) {

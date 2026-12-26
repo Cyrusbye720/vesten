@@ -167,6 +167,7 @@ data class RawMessageDto(
     val ciphertext: String? = null,
     val nonce: String? = null,
     val createdAt: String = "",
+    val deliveredAt: String? = null,
     val editedAt: String? = null,
     val forwarded: Boolean = false,
     val expiresAt: String? = null,
@@ -234,6 +235,7 @@ data class RawMomentDto(
     val ciphertext: String,
     val nonce: String,
     val createdAt: String = "",
+    val deliveredAt: String? = null,
     val editedAt: String? = null,
     val archivedAt: String? = null,
     val expiresAt: String? = null,
@@ -425,10 +427,12 @@ data class MessageView(
     val mediaKind: String? = null,
     val mediaSize: Long? = null,
     val createdAt: String,
+    val deliveredAt: String? = null,
     val editedAt: String?,
     val deleted: Boolean,
     val reactions: List<ReactionView> = emptyList(),
     val pending: Boolean = false,
+    val failed: Boolean = false,
 )
 
 data class WsEvent(
@@ -436,11 +440,13 @@ data class WsEvent(
     val conversationId: String? = null,
     val userId: String? = null,
     val readAt: String? = null,
+    val deliveredAt: String? = null,
     val actorHandle: String? = null,
     val senderHandle: String? = null,
     val notifType: String? = null,
     val online: Boolean? = null,
     val lastSeenAt: String? = null,
+    val message: RawMessageDto? = null,
 )
 
 data class MomentCommentView(

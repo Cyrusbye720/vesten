@@ -249,6 +249,7 @@ fun AccountSettingsScreen(
     onDeleteAccount: (String) -> Unit,
     onSetAppPin: (String) -> Unit,
     onDisableAppPin: () -> Unit,
+    onSetRefreshRate: (Int) -> Unit = {},
 ) {
     LaunchedEffect(Unit) { onLoadData() }
     val ctx = LocalContext.current
@@ -312,6 +313,23 @@ fun AccountSettingsScreen(
                         Text(stringResource(R.string.theme_studio_desc), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         OutlinedButton(onClick = onOpenThemeStudio, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
                             Text(stringResource(R.string.theme_open_studio))
+                        }
+                    }
+                }
+            }
+            item {
+                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.settings_refresh_rate), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        Text(stringResource(R.string.settings_refresh_desc), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(2 to "Fast (2s)", 4 to "Balanced (4s)", 10 to "Saver (10s)").forEach { (sec, label) ->
+                                FilterChip(
+                                    selected = state.refreshRateSec == sec,
+                                    onClick = { onSetRefreshRate(sec) },
+                                    label = { Text(label) },
+                                )
+                            }
                         }
                     }
                 }
