@@ -106,7 +106,7 @@ async function fetchLatestRelease(): Promise<
       };
     }
     const release: any = await response.json();
-    const repoPrivate = Boolean(CFG.githubToken);
+    const repoPrivate = Boolean(release.private);
     const data: CachedRelease = {
       at: now,
       version: normalizeTagVersion(release.tag_name),
@@ -154,6 +154,9 @@ pub.get('/updates/download/:name', async (c) => {
   if (!result.ok) return c.json({ error: { code: 'UNAVAILABLE', message: 'Updates are unavailable right now.' } }, 503);
   const asset = result.data.rawAssets.find((item) => item?.name === requested);
   if (!asset) return c.json({ error: { code: 'NOT_FOUND', message: 'Update package not found.' } }, 404);
+  if (!result.data.repoPrivate && asset.browser_download_url) {
+    return c.redirect(asset.browser_download_url, 302);
+  }
   if (!CFG.githubToken || !asset.url) {
     if (!asset.browser_download_url) return c.json({ error: { code: 'NOT_FOUND', message: 'Update package not found.' } }, 404);
     return c.redirect(asset.browser_download_url, 302);
@@ -164,7 +167,7 @@ pub.get('/updates/download/:name', async (c) => {
       Accept: 'application/octet-stream',
     },
     redirect: 'follow',
-    signal: AbortSignal.timeout(60_000),
+    signal: AbortSignal.timeout(300_000),
   });
   if (!upstream.ok || !upstream.body) {
     return c.json({ error: { code: 'UPSTREAM_ERROR', message: 'Could not download update right now.' } }, 502);
