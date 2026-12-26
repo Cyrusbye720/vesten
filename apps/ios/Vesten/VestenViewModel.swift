@@ -71,6 +71,7 @@ final class VestenViewModel: ObservableObject {
     private var activeConversationId: String?
     private var messagesCache: [String: [MessageView]] = [:]
     private var pendingPhotoData: [String: Data] = [:]
+    private var pendingMediaItems: [String: (data: Data, name: String, mime: String, kind: String)] = [:]
     private var hasCompletedInitialLoad = false
 
     init() {
@@ -262,6 +263,7 @@ final class VestenViewModel: ObservableObject {
         activeConversationId = nil
         messagesCache = [:]
         pendingPhotoData = [:]
+        pendingMediaItems = [:]
         messages = []
         conversations = []
         hasCompletedInitialLoad = false
@@ -537,12 +539,11 @@ final class VestenViewModel: ObservableObject {
     private func mergeMessages(convId: String, incoming: [MessageView]) {
         var byId: [String: MessageView] = [:]
         let current = messagesCache[convId] ?? []
-        let prevById = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        for item in current where item.sendState != .sent {
+        for item in current {
             byId[item.id] = item
         }
         for var item in incoming {
-            if item.deliveredAt == nil, let prev = prevById[item.id]?.deliveredAt {
+            if item.deliveredAt == nil, let prev = byId[item.id]?.deliveredAt {
                 item.deliveredAt = prev
             }
             byId[item.id] = item
@@ -554,6 +555,20 @@ final class VestenViewModel: ObservableObject {
             return lhs.id < rhs.id
         }
         setConversationMessages(convId, sorted)
+    }
+
+    private func mediaPreviewLabel(_ kind: String?) -> String {
+        switch kind {
+        case "image": return "Photo"
+        case "video": return "Video"
+        case "voice", "audio": return "Voice note"
+        case "sticker": return "Sticker"
+        default: return I18n.t("chat.sharedMedia")
+        }
+    }
+
+    func ensureMediaLoaded(conv: ConversationView, mediaId: String) async {
+        await fetchMedia(id: mediaId, keyB64: conv.keyB64, isAvatar: false, ownerId: mediaId)
     }
 
     private func applyDeliveredReceipt(convId: String, recipientId: String, deliveredAt: String) {
@@ -616,7 +631,7 @@ final class VestenViewModel: ObservableObject {
             let decoded = decodeMessages(page.messages, conv: conv)
             mergeMessages(convId: conv.id, incoming: decoded)
             messagesNextToken = page.nextPageToken
-            for m in decoded where m.mediaId != nil && m.mediaKind == "image" {
+            for m in decoded where m.mediaId != nil && (m.mediaKind == "image" || m.mediaKind == "voice" || m.mediaKind == "audio" || m.mediaKind == "sticker") {
                 Task { await fetchMedia(id: m.mediaId!, keyB64: conv.keyB64, isAvatar: false, ownerId: m.mediaId!) }
             }
             if conv.unread > 0 || decoded.last?.mine == false {
@@ -729,10 +744,31 @@ final class VestenViewModel: ObservableObject {
 
     func sendPhotoMessage(conv: ConversationView, data: Data, replyToId: String? = nil, existingId: String? = nil) async {
         let jpegData = normalizedJpegData(data)
+        await sendMediaMessage(conv: conv, data: jpegData, name: "photo.jpg", mime: "image/jpeg", kind: "image", replyToId: replyToId, existingId: existingId)
+    }
+
+    func sendMediaMessage(
+        conv: ConversationView,
+        data: Data,
+        name: String,
+        mime: String,
+        kind: String,
+        replyToId: String? = nil,
+        existingId: String? = nil
+    ) async {
+        let payloadData = kind == "image" ? normalizedJpegData(data) : data
+        let payloadMime = kind == "image" ? "image/jpeg" : mime
+        if payloadData.count > 24 * 1024 * 1024 {
+            errorMessage = "Files must be 24 MB or smaller."
+            return
+        }
         let msgId = existingId ?? vestenNewId()
         let tempMediaId = "local-\(msgId)"
-        pendingPhotoData[msgId] = jpegData
-        mediaCache[tempMediaId] = jpegData
+        if kind == "image" {
+            pendingPhotoData[msgId] = payloadData
+        }
+        pendingMediaItems[msgId] = (payloadData, name, payloadMime, kind)
+        mediaCache[tempMediaId] = payloadData
         let optimistic = MessageView(
             id: msgId,
             senderId: userId,
@@ -742,8 +778,8 @@ final class VestenViewModel: ObservableObject {
             kind: "media",
             text: "",
             mediaId: tempMediaId,
-            mediaName: "photo.jpg",
-            mediaKind: "image",
+            mediaName: name,
+            mediaKind: kind,
             createdAt: DateFormatting.isoNow(),
             editedAt: nil,
             deleted: false,
@@ -751,12 +787,12 @@ final class VestenViewModel: ObservableObject {
             sendState: .sending
         )
         appendOrUpdateMessage(convId: conv.id, message: optimistic)
-        updateConversationSummary(convId: conv.id, preview: I18n.t("chat.sharedMedia"), moveToTop: true)
+        updateConversationSummary(convId: conv.id, preview: mediaPreviewLabel(kind), moveToTop: true)
         do {
-            let enc = try vestenEncryptBlob(keyB64: conv.keyB64, data: jpegData)
+            let enc = try vestenEncryptBlob(keyB64: conv.keyB64, data: payloadData)
             let mid = try await api.uploadMedia(bytes: enc, conversationId: conv.id)
-            mediaCache[mid] = jpegData
-            let env = try vestenEncryptMediaMessage(convKeyB64: conv.keyB64, text: "", mediaId: mid, mediaName: "photo.jpg", mediaMime: "image/jpeg", mediaKind: "image", mediaSize: UInt64(jpegData.count))
+            mediaCache[mid] = payloadData
+            let env = try vestenEncryptMediaMessage(convKeyB64: conv.keyB64, text: "", mediaId: mid, mediaName: name, mediaMime: payloadMime, mediaKind: kind, mediaSize: UInt64(payloadData.count))
             let serverMsg = try await api.sendMessage(conversationId: conv.id, id: msgId, ciphertext: env.ciphertext, nonce: env.nonce, replyToId: replyToId)
             var list = messagesCache[conv.id] ?? []
             if let idx = list.firstIndex(where: { $0.id == msgId }) {
@@ -769,6 +805,7 @@ final class VestenViewModel: ObservableObject {
             }
             mediaCache.removeValue(forKey: tempMediaId)
             pendingPhotoData.removeValue(forKey: msgId)
+            pendingMediaItems.removeValue(forKey: msgId)
             updateMemberReadAt(convId: conv.id, memberId: userId, readAt: serverMsg?.createdAt ?? DateFormatting.isoNow())
         } catch {
             var list = messagesCache[conv.id] ?? []
@@ -782,7 +819,9 @@ final class VestenViewModel: ObservableObject {
 
     func retryFailedMessage(conv: ConversationView, message: MessageView) async {
         guard message.sendState == .failed else { return }
-        if message.kind == "media", let data = pendingPhotoData[message.id] {
+        if message.kind == "media", let item = pendingMediaItems[message.id] {
+            await sendMediaMessage(conv: conv, data: item.data, name: item.name, mime: item.mime, kind: item.kind, replyToId: message.replyToId, existingId: message.id)
+        } else if message.kind == "media", let data = pendingPhotoData[message.id] {
             await sendPhotoMessage(conv: conv, data: data, replyToId: message.replyToId, existingId: message.id)
         } else {
             await sendMessage(conv: conv, text: message.text, replyToId: message.replyToId, existingId: message.id)
@@ -1230,7 +1269,7 @@ final class VestenViewModel: ObservableObject {
     }
 
     func checkForUpdates() async {
-        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.7.2") {
+        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.7.3") {
             updateAvailable = info
             let key = "vesten_last_notified_update"
             if UserDefaults.standard.string(forKey: key) != ver {
@@ -1277,10 +1316,10 @@ final class VestenViewModel: ObservableObject {
                 let fmap = Dictionary(friends.map { ($0.id, $0.handle) }, uniquingKeysWith: { first, _ in first })
                 let decoded = decodeSingleMessage(rawMsg, conv: conv, friendHandles: fmap)
                 appendOrUpdateMessage(convId: cid, message: decoded)
-                if let mid = decoded.mediaId, decoded.mediaKind == "image" {
+                if let mid = decoded.mediaId, (decoded.mediaKind == "image" || decoded.mediaKind == "voice" || decoded.mediaKind == "audio" || decoded.mediaKind == "sticker") {
                     Task { await fetchMedia(id: mid, keyB64: conv.keyB64, isAvatar: false, ownerId: mid) }
                 }
-                let preview = decoded.deleted ? I18n.t("chat.messageRemoved") : (decoded.kind == "media" ? I18n.t("chat.sharedMedia") : decoded.text)
+                let preview = decoded.deleted ? I18n.t("chat.messageRemoved") : (decoded.kind == "media" ? mediaPreviewLabel(decoded.mediaKind) : decoded.text)
                 let fromOther = decoded.senderId != userId
                 let inActive = activeConversationId == cid
                 updateConversationSummary(convId: cid, preview: preview, moveToTop: true, incrementUnread: fromOther && !inActive)

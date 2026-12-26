@@ -276,3 +276,85 @@ struct QrApproveSheet: View {
         }
     }
 }
+
+@MainActor
+final class VoiceNoteRecorder: ObservableObject {
+    @Published var isRecording = false
+    @Published var seconds = 0
+
+    private var recorder: AVAudioRecorder?
+    private var fileURL: URL?
+    private var timerTask: Task<Void, Never>?
+
+    func start(onError: @escaping (String) -> Void) {
+        let session = AVAudioSession.sharedInstance()
+        session.requestRecordPermission { [weak self] granted in
+            Task { @MainActor in
+                guard let self else { return }
+                guard granted else {
+                    onError("Allow microphone permission to record voice notes.")
+                    return
+                }
+                self.beginRecording(session: session, onError: onError)
+            }
+        }
+    }
+
+    private func beginRecording(session: AVAudioSession, onError: (String) -> Void) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("vesten_rec_\(UUID().uuidString).m4a")
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: 44100.0,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: 64000,
+            AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
+        ]
+        do {
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+            try session.setActive(true)
+            let rec = try AVAudioRecorder(url: url, settings: settings)
+            rec.prepareToRecord()
+            guard rec.record() else {
+                onError("Could not start voice recording.")
+                return
+            }
+            recorder = rec
+            fileURL = url
+            seconds = 0
+            isRecording = true
+            timerTask?.cancel()
+            timerTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    if Task.isCancelled { break }
+                    self?.seconds += 1
+                }
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            onError("Could not access microphone right now.")
+        }
+    }
+
+    func finish() -> Data? {
+        timerTask?.cancel()
+        timerTask = nil
+        recorder?.stop()
+        recorder = nil
+        isRecording = false
+        seconds = 0
+        defer {
+            if let u = fileURL {
+                try? FileManager.default.removeItem(at: u)
+            }
+            fileURL = nil
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        }
+        guard let url = fileURL else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    func cancel() {
+        _ = finish()
+    }
+}

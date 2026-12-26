@@ -1,6 +1,38 @@
+import CoreTransferable
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
+
+private struct IdentifiableURL: Identifiable {
+    let id: String
+    let url: URL
+}
+
+private struct PickedVideoFile: Transferable {
+    let url: URL
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { movie in
+            SentTransferredFile(movie.url)
+        } importing: { received in
+            let dst = FileManager.default.temporaryDirectory.appendingPathComponent("vesten_pick_\(UUID().uuidString).mp4")
+            try? FileManager.default.removeItem(at: dst)
+            try FileManager.default.copyItem(at: received.file, to: dst)
+            return Self(url: dst)
+        }
+    }
+}
+
+private func writeTempMediaFile(mediaId: String, data: Data, mediaName: String?, fallbackExt: String) -> URL? {
+    let safeId = mediaId.replacingOccurrences(of: ":", with: "_").replacingOccurrences(of: "/", with: "_")
+    let rawExt = (mediaName as NSString?)?.pathExtension.lowercased() ?? ""
+    let ext = rawExt.isEmpty ? fallbackExt : rawExt
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("vesten_\(safeId).\(ext)")
+    if !FileManager.default.fileExists(atPath: url.path) {
+        try? data.write(to: url, options: .atomic)
+    }
+    return url
+}
 
 struct StarReceiptView: View {
     let sendState: MessageSendState
@@ -204,6 +236,9 @@ struct ChatThreadView: View {
     @State private var showChatInfo = false
     @State private var showCamera = false
     @State private var viewingPhoto: IdentifiableImageData?
+    @State private var viewingVideo: IdentifiableURL?
+    @State private var loadingVideoId: String?
+    @StateObject private var voiceRecorder = VoiceNoteRecorder()
 
     private var liveConv: ConversationView {
         vm.conversations.first(where: { $0.id == conversation.id }) ?? conversation
@@ -300,6 +335,70 @@ struct ChatThreadView: View {
                                                             .foregroundStyle(.secondary)
                                                     }
                                                     .padding(.vertical, 10)
+                                                } else if let mid = msg.mediaId, (msg.mediaKind == "voice" || msg.mediaKind == "audio") {
+                                                    if let data = vm.mediaCache[mid],
+                                                       msg.sendState != .sending,
+                                                       let fileURL = writeTempMediaFile(mediaId: mid, data: data, mediaName: msg.mediaName, fallbackExt: "m4a") {
+                                                        VoiceNoteWaveformView(
+                                                            audioURL: fileURL,
+                                                            seed: msg.id,
+                                                            durationSec: 0,
+                                                            accent: msg.mine ? .white : FrostTheme.sapphireSoft
+                                                        )
+                                                    } else {
+                                                        HStack(spacing: 8) {
+                                                            ProgressView().scaleEffect(0.8)
+                                                            Text(msg.sendState == .sending ? "Sending voice note..." : "Loading voice note...")
+                                                                .font(.caption)
+                                                                .foregroundStyle(msg.mine ? .white.opacity(0.85) : .secondary)
+                                                        }
+                                                        .padding(.vertical, 8)
+                                                        .task(id: mid) {
+                                                            if msg.sendState != .sending && !mid.hasPrefix("local-") {
+                                                                await vm.ensureMediaLoaded(conv: current, mediaId: mid)
+                                                            }
+                                                        }
+                                                    }
+                                                } else if let mid = msg.mediaId, msg.mediaKind == "video" {
+                                                    Button {
+                                                        guard msg.sendState != .sending else { return }
+                                                        if let data = vm.mediaCache[mid],
+                                                           let fileURL = writeTempMediaFile(mediaId: mid, data: data, mediaName: msg.mediaName, fallbackExt: "mp4") {
+                                                            viewingVideo = IdentifiableURL(id: mid, url: fileURL)
+                                                        } else {
+                                                            loadingVideoId = mid
+                                                            Task {
+                                                                await vm.ensureMediaLoaded(conv: current, mediaId: mid)
+                                                                if let data = vm.mediaCache[mid],
+                                                                   let fileURL = writeTempMediaFile(mediaId: mid, data: data, mediaName: msg.mediaName, fallbackExt: "mp4") {
+                                                                    viewingVideo = IdentifiableURL(id: mid, url: fileURL)
+                                                                }
+                                                                loadingVideoId = nil
+                                                            }
+                                                        }
+                                                    } label: {
+                                                        HStack(spacing: 10) {
+                                                            if msg.sendState == .sending || loadingVideoId == mid {
+                                                                ProgressView().tint(msg.mine ? .white : FrostTheme.sapphireSoft)
+                                                            } else {
+                                                                Image(systemName: "play.circle.fill")
+                                                                    .font(.title2)
+                                                                    .foregroundStyle(msg.mine ? .white : FrostTheme.sapphireSoft)
+                                                            }
+                                                            VStack(alignment: .leading, spacing: 2) {
+                                                                Text(msg.sendState == .sending ? "Uploading video..." : (msg.mediaName ?? "Video"))
+                                                                    .font(.subheadline.weight(.medium))
+                                                                    .foregroundStyle(msg.mine ? .white : .primary)
+                                                                    .lineLimit(1)
+                                                                Text(loadingVideoId == mid ? "Loading video..." : "Tap to play")
+                                                                    .font(.caption2)
+                                                                    .foregroundStyle(msg.mine ? .white.opacity(0.75) : .secondary)
+                                                            }
+                                                        }
+                                                        .padding(.vertical, 6)
+                                                        .padding(.horizontal, 4)
+                                                    }
+                                                    .buttonStyle(.plain)
                                                 }
                                                 if !msg.text.isEmpty {
                                                     let suffix = msg.editedAt != nil ? " (\(i18n.string(for: "home.edited")))" : ""
@@ -416,42 +515,122 @@ struct ChatThreadView: View {
 
                 Divider().background(FrostTheme.border.opacity(0.5))
 
-                HStack(spacing: 8) {
-                    Button {
-                        showCamera = true
-                    } label: {
-                        Image(systemName: "camera").foregroundStyle(FrostTheme.sapphireSoft)
-                    }
-                    PhotosPicker(selection: $photoItem, matching: .images) {
-                        Image(systemName: "photo").foregroundStyle(FrostTheme.sapphireSoft)
-                    }
-                    .onChange(of: photoItem) { item in
-                        Task {
-                            if let d = try? await item?.loadTransferable(type: Data.self) {
-                                let rid = replyTarget?.id
-                                replyTarget = nil
-                                await vm.sendPhotoMessage(conv: current, data: d, replyToId: rid)
-                            }
+                if voiceRecorder.isRecording {
+                    let mins = voiceRecorder.seconds / 60
+                    let secs = voiceRecorder.seconds % 60
+                    let recLabel = String(format: "%02d:%02d", mins, secs)
+                    HStack(spacing: 10) {
+                        Button {
+                            voiceRecorder.cancel()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(FrostTheme.crimson)
                         }
-                    }
-                    TextField(i18n.string(for: "chat.placeholder"), text: $draft, axis: .vertical)
-                        .lineLimit(1...4)
+                        HStack(spacing: 8) {
+                            Circle().fill(FrostTheme.crimson).frame(width: 9, height: 9)
+                            Text("Recording voice note")
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(recLabel)
+                                .font(.subheadline.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(FrostTheme.sapphireSoft)
+                        }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 9)
                         .background(FrostTheme.elevated, in: RoundedRectangle(cornerRadius: 20))
-                    Button {
-                        let body = draft; let rid = replyTarget?.id; draft = ""; replyTarget = nil
-                        Task { await vm.sendMessage(conv: current, text: body, replyToId: rid) }
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(FrostTheme.sapphire)
+                        Button {
+                            if let data = voiceRecorder.finish(), data.count > 512 {
+                                let rid = replyTarget?.id
+                                replyTarget = nil
+                                Task {
+                                    await vm.sendMediaMessage(
+                                        conv: current,
+                                        data: data,
+                                        name: "voice_\(Int(Date().timeIntervalSince1970)).m4a",
+                                        mime: "audio/mp4",
+                                        kind: "voice",
+                                        replyToId: rid
+                                    )
+                                }
+                            } else {
+                                vm.errorMessage = "Voice note was too short."
+                            }
+                        } label: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(FrostTheme.sapphire)
+                        }
                     }
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(FrostTheme.surface.opacity(0.95))
+                } else {
+                    HStack(spacing: 8) {
+                        Button {
+                            showCamera = true
+                        } label: {
+                            Image(systemName: "camera").foregroundStyle(FrostTheme.sapphireSoft)
+                        }
+                        PhotosPicker(selection: $photoItem, matching: .any(of: [.images, .videos])) {
+                            Image(systemName: "photo.on.rectangle").foregroundStyle(FrostTheme.sapphireSoft)
+                        }
+                        .onChange(of: photoItem) { item in
+                            guard let item else { return }
+                            Task {
+                                let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
+                                let rid = replyTarget?.id
+                                replyTarget = nil
+                                if isVideo {
+                                    if let picked = try? await item.loadTransferable(type: PickedVideoFile.self),
+                                       let videoData = try? Data(contentsOf: picked.url) {
+                                        try? FileManager.default.removeItem(at: picked.url)
+                                        await vm.sendMediaMessage(
+                                            conv: current,
+                                            data: videoData,
+                                            name: "video_\(Int(Date().timeIntervalSince1970)).mp4",
+                                            mime: "video/mp4",
+                                            kind: "video",
+                                            replyToId: rid
+                                        )
+                                    }
+                                } else if let d = try? await item.loadTransferable(type: Data.self) {
+                                    await vm.sendPhotoMessage(conv: current, data: d, replyToId: rid)
+                                }
+                                photoItem = nil
+                            }
+                        }
+                        TextField(i18n.string(for: "chat.placeholder"), text: $draft, axis: .vertical)
+                            .lineLimit(1...4)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(FrostTheme.elevated, in: RoundedRectangle(cornerRadius: 20))
+                        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button {
+                                voiceRecorder.start { msg in
+                                    vm.errorMessage = msg
+                                }
+                            } label: {
+                                Image(systemName: "mic.circle.fill")
+                                    .font(.title2)
+                                    .foregroundStyle(FrostTheme.sapphire)
+                            }
+                        } else {
+                            Button {
+                                let body = draft; let rid = replyTarget?.id; draft = ""; replyTarget = nil
+                                Task { await vm.sendMessage(conv: current, text: body, replyToId: rid) }
+                            } label: {
+                                Image(systemName: "arrow.up.circle.fill")
+                                    .font(.title2)
+                                    .foregroundStyle(FrostTheme.sapphire)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(FrostTheme.surface.opacity(0.95))
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(FrostTheme.surface.opacity(0.95))
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -534,7 +713,10 @@ struct ChatThreadView: View {
             Button(i18n.string(for: "common.cancel"), role: .cancel) { editTarget = nil }
         }
         .task { await vm.openConversation(conversation) }
-        .onDisappear { vm.leaveActiveConversation(conversation.id) }
+        .onDisappear {
+            voiceRecorder.cancel()
+            vm.leaveActiveConversation(conversation.id)
+        }
         .fullScreenCover(isPresented: $showCamera) {
             InAppCameraSheet { data in
                 let rid = replyTarget?.id
@@ -547,6 +729,9 @@ struct ChatThreadView: View {
         }
         .fullScreenCover(item: $viewingPhoto) { item in
             FullScreenImageViewer(imageData: item.data)
+        }
+        .fullScreenCover(item: $viewingVideo) { item in
+            VestenVideoPlayerSheet(url: item.url)
         }
     }
 }
