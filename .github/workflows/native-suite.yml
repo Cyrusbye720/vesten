@@ -75,7 +75,7 @@ jobs:
           if (-not (Test-Path "target/release/vesten.exe")) {
             throw "Missing built binary target/release/vesten.exe."
           }
-          Copy-Item -Force "target/release/vesten.exe" "dist/Vesten_0.7.7_windows-x64.exe"
+          Copy-Item -Force "target/release/vesten.exe" "dist/Vesten_0.7.9_windows-x64.exe"
           $makensis = Get-Command makensis -ErrorAction SilentlyContinue
           if ($makensis) {
             $makensisPath = $makensis.Source
@@ -95,16 +95,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "makensis failed with exit code $LASTEXITCODE."
           }
-          $setupSource = "apps/desktop/windows/Vesten_0.7.7_windows-x64-setup.exe"
+          $setupSource = "apps/desktop/windows/Vesten_0.7.9_windows-x64-setup.exe"
           if (-not (Test-Path $setupSource)) {
             throw "Expected NSIS setup executable missing at $setupSource."
           }
-          Move-Item -Force $setupSource "dist/Vesten_0.7.7_windows-x64-setup.exe"
-          if (-not (Test-Path "dist/Vesten_0.7.7_windows-x64-setup.exe")) {
-            throw "Missing dist/Vesten_0.7.7_windows-x64-setup.exe."
+          Move-Item -Force $setupSource "dist/Vesten_0.7.9_windows-x64-setup.exe"
+          if (-not (Test-Path "dist/Vesten_0.7.9_windows-x64-setup.exe")) {
+            throw "Missing dist/Vesten_0.7.9_windows-x64-setup.exe."
           }
-          if (-not (Test-Path "dist/Vesten_0.7.7_windows-x64.exe")) {
-            throw "Missing dist/Vesten_0.7.7_windows-x64.exe."
+          if (-not (Test-Path "dist/Vesten_0.7.9_windows-x64.exe")) {
+            throw "Missing dist/Vesten_0.7.9_windows-x64.exe."
           }
           Get-ChildItem dist | Format-Table Name, Length
       - uses: actions/upload-artifact@v4
@@ -158,14 +158,14 @@ jobs:
           chmod 755 Vesten.app/Contents/MacOS/Vesten
           lipo -info Vesten.app/Contents/MacOS/Vesten
           codesign --force --deep --sign - Vesten.app
-          ditto -c -k --sequesterRsrc --keepParent Vesten.app dist/Vesten_0.7.7_macos-universal.zip
+          ditto -c -k --sequesterRsrc --keepParent Vesten.app dist/Vesten_0.7.9_macos-universal.zip
           mkdir -p dmg-stage
           ditto Vesten.app dmg-stage/Vesten.app
           ln -s /Applications dmg-stage/Applications
-          hdiutil create -volname Vesten -srcfolder dmg-stage -ov -format UDZO dist/Vesten_0.7.7_macos-universal.dmg
+          hdiutil create -volname Vesten -srcfolder dmg-stage -ov -format UDZO dist/Vesten_0.7.9_macos-universal.dmg
           rm -rf dmg-stage
-          test -s dist/Vesten_0.7.7_macos-universal.dmg
-          test -s dist/Vesten_0.7.7_macos-universal.zip
+          test -s dist/Vesten_0.7.9_macos-universal.dmg
+          test -s dist/Vesten_0.7.9_macos-universal.zip
           ls -lh dist
       - uses: actions/upload-artifact@v4
         with:
@@ -199,7 +199,7 @@ jobs:
           INSTALLED_KB=$(du -sk "$DEB_ROOT/usr" | cut -f1)
           cat > "$DEB_ROOT/DEBIAN/control" <<EOF
           Package: vesten
-          Version: 0.7.7
+          Version: 0.7.9
           Section: net
           Priority: optional
           Architecture: amd64
@@ -213,18 +213,18 @@ jobs:
           EOF
           chmod 0755 "$DEB_ROOT/DEBIAN"
           chmod 0644 "$DEB_ROOT/DEBIAN/control"
-          dpkg-deb --build --root-owner-group "$DEB_ROOT" dist/Vesten_0.7.7_linux-x64.deb
-          dpkg-deb --info dist/Vesten_0.7.7_linux-x64.deb
-          dpkg-deb --contents dist/Vesten_0.7.7_linux-x64.deb
+          dpkg-deb --build --root-owner-group "$DEB_ROOT" dist/Vesten_0.7.9_linux-x64.deb
+          dpkg-deb --info dist/Vesten_0.7.9_linux-x64.deb
+          dpkg-deb --contents dist/Vesten_0.7.9_linux-x64.deb
           install -m 0755 target/release/vesten "$TAR_ROOT/vesten"
           install -m 0644 apps/desktop/assets/icon-256.png "$TAR_ROOT/vesten.png"
           install -m 0644 apps/desktop/linux/vesten.desktop "$TAR_ROOT/vesten.desktop"
           install -m 0755 apps/desktop/linux/install.sh "$TAR_ROOT/install.sh"
-          tar -czf dist/Vesten_0.7.7_linux-x64.tar.gz -C "$TAR_ROOT" vesten vesten.png vesten.desktop install.sh
-          tar -tzf dist/Vesten_0.7.7_linux-x64.tar.gz
+          tar -czf dist/Vesten_0.7.9_linux-x64.tar.gz -C "$TAR_ROOT" vesten vesten.png vesten.desktop install.sh
+          tar -tzf dist/Vesten_0.7.9_linux-x64.tar.gz
           rm -rf "$DEB_ROOT" "$TAR_ROOT"
-          test -s dist/Vesten_0.7.7_linux-x64.deb
-          test -s dist/Vesten_0.7.7_linux-x64.tar.gz
+          test -s dist/Vesten_0.7.9_linux-x64.deb
+          test -s dist/Vesten_0.7.9_linux-x64.tar.gz
           ls -lh dist
       - uses: actions/upload-artifact@v4
         with:
@@ -285,11 +285,11 @@ jobs:
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/vesten.jks"
             BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
             "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED" "$RUNNER_TEMP/vesten-aligned.apk"
-            "$BUILD_TOOLS/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/vesten.jks" --ks-key-alias "$ANDROID_KEY_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD --out "../../dist/Vesten_0.7.7_android-compose.apk" "$RUNNER_TEMP/vesten-aligned.apk"
+            "$BUILD_TOOLS/apksigner" sign --v4-signing-enabled false --ks "$RUNNER_TEMP/vesten.jks" --ks-key-alias "$ANDROID_KEY_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD --out "../../dist/Vesten_0.7.9_android-compose.apk" "$RUNNER_TEMP/vesten-aligned.apk"
           else
-            cp "$UNSIGNED" "../../dist/Vesten_0.7.7_android-compose.apk"
+            cp "$UNSIGNED" "../../dist/Vesten_0.7.9_android-compose.apk"
           fi
-          test -s "../../dist/Vesten_0.7.7_android-compose.apk"
+          test -s "../../dist/Vesten_0.7.9_android-compose.apk"
           ls -lh ../../dist
       - uses: actions/upload-artifact@v4
         with:
@@ -342,8 +342,8 @@ jobs:
           SIM_APP=$(find ~/Library/Developer/Xcode/DerivedData -type d -name 'Vesten.app' | head -n 1)
           test -d "$SIM_APP"
           test -e "$SIM_APP/Vesten"
-          ditto -c -k --sequesterRsrc --keepParent "$SIM_APP" dist/Vesten_0.7.7_ios-swiftui-sim.zip
-          test -s dist/Vesten_0.7.7_ios-swiftui-sim.zip
+          ditto -c -k --sequesterRsrc --keepParent "$SIM_APP" dist/Vesten_0.7.9_ios-swiftui-sim.zip
+          test -s dist/Vesten_0.7.9_ios-swiftui-sim.zip
           ls -lh dist
       - uses: actions/upload-artifact@v4
         with:
@@ -369,14 +369,14 @@ jobs:
           cd release-files
           rm -f SHA256SUMS.txt
           for f in \
-            Vesten_0.7.7_windows-x64-setup.exe \
-            Vesten_0.7.7_windows-x64.exe \
-            Vesten_0.7.7_macos-universal.dmg \
-            Vesten_0.7.7_macos-universal.zip \
-            Vesten_0.7.7_linux-x64.deb \
-            Vesten_0.7.7_linux-x64.tar.gz \
-            Vesten_0.7.7_android-compose.apk \
-            Vesten_0.7.7_ios-swiftui-sim.zip; do
+            Vesten_0.7.9_windows-x64-setup.exe \
+            Vesten_0.7.9_windows-x64.exe \
+            Vesten_0.7.9_macos-universal.dmg \
+            Vesten_0.7.9_macos-universal.zip \
+            Vesten_0.7.9_linux-x64.deb \
+            Vesten_0.7.9_linux-x64.tar.gz \
+            Vesten_0.7.9_android-compose.apk \
+            Vesten_0.7.9_ios-swiftui-sim.zip; do
             test -s "$f"
           done
           LC_ALL=C sha256sum * > SHA256SUMS.txt
@@ -387,17 +387,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > "$RUNNER_TEMP/release-notes.md" <<'EOF'
-          Vesten Native 0.7.7
+          Vesten Native 0.7.9
 
           Native builds for Windows, macOS universal, Linux, Android (Kotlin and Jetpack Compose), and iOS (Swift and SwiftUI) sharing the vesten-core E2EE library.
 
           ## Downloads
 
-          - Windows: `Vesten_0.7.7_windows-x64-setup.exe` (NSIS installer) and `Vesten_0.7.7_windows-x64.exe` (portable)
-          - macOS universal (arm64 and x86_64): `Vesten_0.7.7_macos-universal.dmg` and `Vesten_0.7.7_macos-universal.zip`
-          - Linux x64: `Vesten_0.7.7_linux-x64.deb` and `Vesten_0.7.7_linux-x64.tar.gz` (includes `install.sh`, `vesten.desktop`, and `vesten.png`)
-          - Android: `Vesten_0.7.7_android-compose.apk`
-          - iOS simulator: `Vesten_0.7.7_ios-swiftui-sim.zip`
+          - Windows: `Vesten_0.7.9_windows-x64-setup.exe` (NSIS installer) and `Vesten_0.7.9_windows-x64.exe` (portable)
+          - macOS universal (arm64 and x86_64): `Vesten_0.7.9_macos-universal.dmg` and `Vesten_0.7.9_macos-universal.zip`
+          - Linux x64: `Vesten_0.7.9_linux-x64.deb` and `Vesten_0.7.9_linux-x64.tar.gz` (includes `install.sh`, `vesten.desktop`, and `vesten.png`)
+          - Android: `Vesten_0.7.9_android-compose.apk`
+          - iOS simulator: `Vesten_0.7.9_ios-swiftui-sim.zip`
           - Checksums: `SHA256SUMS.txt`
 
           macOS builds are ad-hoc signed and not notarized. Linux tarballs install locally with `./install.sh`.

@@ -1388,7 +1388,7 @@ final class VestenViewModel: ObservableObject {
     }
 
     func checkForUpdates() async {
-        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.7.8") {
+        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.7.9") {
             updateAvailable = info
             let key = "vesten_last_notified_update"
             if UserDefaults.standard.string(forKey: key) != ver {
