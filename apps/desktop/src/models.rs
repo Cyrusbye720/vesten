@@ -31,7 +31,7 @@ pub enum ProfileTab {
     Archived,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FriendVm {
     pub id: String,
     pub handle: String,
@@ -116,7 +116,7 @@ fn default_true_model() -> bool {
     true
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommentVm {
     pub id: String,
     pub author_id: String,
@@ -124,12 +124,12 @@ pub struct CommentVm {
     pub text: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WarmVm {
     pub handle: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MomentAttVm {
     pub id: String,
     pub name: String,
@@ -138,7 +138,7 @@ pub struct MomentAttVm {
     pub size: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MomentVm {
     pub id: String,
     pub author_id: String,
@@ -157,7 +157,7 @@ pub struct MomentVm {
     pub comments: Vec<CommentVm>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanVm {
     pub id: String,
     pub conv_title: String,

@@ -3,9 +3,10 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
-use crate::models::{ConversationVm, MessageVm};
+use crate::models::{ConversationVm, FriendVm, MessageVm, MomentVm, PlanVm};
 
 const MAX_MESSAGES_PER_THREAD: usize = 120;
+const MAX_MOMENTS: usize = 40;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutboxItem {
@@ -20,7 +21,19 @@ pub struct OutboxItem {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ChatCacheData {
     #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub bio: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub friends: Vec<FriendVm>,
+    #[serde(default)]
     pub conversations: Vec<ConversationVm>,
+    #[serde(default)]
+    pub moments: Vec<MomentVm>,
+    #[serde(default)]
+    pub plans: Vec<PlanVm>,
     #[serde(default)]
     pub messages: HashMap<String, Vec<MessageVm>>,
     #[serde(default)]
@@ -66,6 +79,9 @@ pub fn save_chat_cache(user_id: &str, data: &ChatCacheData) {
         }
     }
     let mut trimmed = data.clone();
+    if trimmed.moments.len() > MAX_MOMENTS {
+        trimmed.moments.truncate(MAX_MOMENTS);
+    }
     for msgs in trimmed.messages.values_mut() {
         if msgs.len() > MAX_MESSAGES_PER_THREAD {
             let start = msgs.len() - MAX_MESSAGES_PER_THREAD;

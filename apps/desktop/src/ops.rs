@@ -1,5 +1,6 @@
+use futures_util::future::join_all;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use vesten_core::api::{ApiClient, NATIVE_CLIENT_HEADER, NATIVE_CLIENT_VALUE};
 use vesten_core::crypto::{
@@ -179,7 +180,13 @@ pub fn decode_moments(
     (moments, media_to_fetch)
 }
 
-pub async fn load_snapshot(origin: String, token: String, ring: KeyRing) -> Result<Snapshot, String> {
+pub async fn load_snapshot(
+    origin: String,
+    token: String,
+    ring: KeyRing,
+    skip_avatars: HashSet<String>,
+    skip_media: HashSet<String>,
+) -> Result<Snapshot, String> {
     let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
     api.set_token(Some(token));
     let (me_res, friends_res, convs_res, moments_res, plans_res, notifs_res) = tokio::join!(
@@ -198,20 +205,19 @@ pub async fn load_snapshot(origin: String, token: String, ring: KeyRing) -> Resu
     let f_resp = friends_res.map_err(|e| e.to_string())?;
     let mut friends = Vec::new();
     let mut fmap = HashMap::new();
-    let mut avatars = Vec::new();
+    let mut avatar_jobs: Vec<(String, String, String)> = Vec::new();
 
     if let Some(mid) = &me.avatar_media_id {
-        if let Ok(enc) = download_media_cached(&api, mid).await {
-            if let Ok(plain) = decrypt_blob(&ring.profile_key, &enc) {
-                avatars.push((me.id.clone(), plain));
-            }
+        if !skip_avatars.contains(&me.id) {
+            avatar_jobs.push((me.id.clone(), mid.clone(), ring.profile_key.clone()));
         }
     }
 
+    let mut share_key_jobs: Vec<(String, String)> = Vec::new();
     for f in f_resp.friends {
         if f.needs_my_key {
             if let Ok(wrapped) = wrap_key_for(&ring.profile_key, &f.pub_box) {
-                let _ = api.share_profile_key(&f.id, &wrapped).await;
+                share_key_jobs.push((f.id.clone(), wrapped));
             }
         }
         let mut display_name = f.handle.clone();
@@ -227,10 +233,8 @@ pub async fn load_snapshot(origin: String, token: String, ring: KeyRing) -> Resu
                     status = dec.status;
                 }
                 if let Some(mid) = &f.avatar_media_id {
-                    if let Ok(enc) = download_media_cached(&api, mid).await {
-                        if let Ok(plain) = decrypt_blob(&fk, &enc) {
-                            avatars.push((f.id.clone(), plain));
-                        }
+                    if !skip_avatars.contains(&f.id) {
+                        avatar_jobs.push((f.id.clone(), mid.clone(), fk));
                     }
                 }
             }
@@ -249,6 +253,16 @@ pub async fn load_snapshot(origin: String, token: String, ring: KeyRing) -> Resu
         };
         fmap.insert(f.id, vm.clone());
         friends.push(vm);
+    }
+
+    if !share_key_jobs.is_empty() {
+        let share_futs = share_key_jobs.into_iter().map(|(fid, wrapped)| {
+            let api_ref = &api;
+            async move {
+                let _ = api_ref.share_profile_key(&fid, &wrapped).await;
+            }
+        });
+        join_all(share_futs).await;
     }
 
     let raw_convs = convs_res.map_err(|e| e.to_string())?;
@@ -342,14 +356,29 @@ pub async fn load_snapshot(origin: String, token: String, ring: KeyRing) -> Resu
     let raw_moments = moments_res.map_err(|e| e.to_string())?;
     let moments_next_token = raw_moments.next_page_token;
     let (moments, media_jobs) = decode_moments(raw_moments.items, &ring);
-    let mut media = Vec::new();
-    for (mid, key) in media_jobs {
-        if let Ok(enc) = download_media_cached(&api, &mid).await {
-            if let Ok(plain) = decrypt_blob(&key, &enc) {
-                media.push((mid, plain));
-            }
+    let pending_media_jobs: Vec<(String, String)> = media_jobs
+        .into_iter()
+        .filter(|(mid, _)| !skip_media.contains(mid))
+        .collect();
+    let avatar_fut = join_all(avatar_jobs.into_iter().map(|(uid, mid, key)| {
+        let api_ref = &api;
+        async move {
+            let enc = download_media_cached(api_ref, &mid).await.ok()?;
+            let plain = decrypt_blob(&key, &enc).ok()?;
+            Some((uid, plain))
         }
-    }
+    }));
+    let media_fut = join_all(pending_media_jobs.into_iter().map(|(mid, key)| {
+        let api_ref = &api;
+        async move {
+            let enc = download_media_cached(api_ref, &mid).await.ok()?;
+            let plain = decrypt_blob(&key, &enc).ok()?;
+            Some((mid, plain))
+        }
+    }));
+    let (avatar_results, media_results) = tokio::join!(avatar_fut, media_fut);
+    let avatars: Vec<(String, Vec<u8>)> = avatar_results.into_iter().flatten().collect();
+    let media: Vec<(String, Vec<u8>)> = media_results.into_iter().flatten().collect();
 
     let raw_plans = plans_res.unwrap_or_default();
     let mut plans = Vec::new();

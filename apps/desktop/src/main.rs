@@ -421,13 +421,28 @@ impl VestenDesktop {
             snap.user_id = meta.user_id.clone();
             snap.handle = meta.handle.clone();
             let cached = chat_cache::load_chat_cache(&meta.user_id);
+            snap.display_name = if cached.display_name.is_empty() {
+                meta.handle.clone()
+            } else {
+                cached.display_name
+            };
+            snap.bio = cached.bio;
+            snap.status = cached.status;
+            snap.friends = cached.friends;
             snap.conversations = cached.conversations;
+            snap.moments = cached.moments;
+            snap.plans = cached.plans;
             msg_cache = cached.messages;
             outbox = cached.outbox;
         }
         let initial_task = if session.is_some() {
             Task::batch(vec![
-                Self::fetch_refresh_task(DEFAULT_ORIGIN.to_string(), session.clone()),
+                Self::fetch_refresh_task(
+                    DEFAULT_ORIGIN.to_string(),
+                    session.clone(),
+                    HashSet::new(),
+                    HashSet::new(),
+                ),
                 Self::check_update_task(DEFAULT_ORIGIN.to_string()),
             ])
         } else {
@@ -642,7 +657,13 @@ impl VestenDesktop {
             chat_cache::save_chat_cache(
                 &meta.user_id,
                 &chat_cache::ChatCacheData {
+                    display_name: self.snap.display_name.clone(),
+                    bio: self.snap.bio.clone(),
+                    status: self.snap.status.clone(),
+                    friends: self.snap.friends.clone(),
                     conversations: self.snap.conversations.clone(),
+                    moments: self.snap.moments.clone(),
+                    plans: self.snap.plans.clone(),
                     messages: self.msg_cache.clone(),
                     outbox: self.outbox.clone(),
                 },
@@ -718,7 +739,12 @@ impl VestenDesktop {
         )
     }
 
-    fn fetch_refresh_task(origin: String, session: Option<store::SessionMeta>) -> Task<Message> {
+    fn fetch_refresh_task(
+        origin: String,
+        session: Option<store::SessionMeta>,
+        skip_avatars: HashSet<String>,
+        skip_media: HashSet<String>,
+    ) -> Task<Message> {
         let Some(meta) = session else {
             return Task::none();
         };
@@ -726,8 +752,21 @@ impl VestenDesktop {
             return Task::none();
         };
         Task::perform(
-            async move { ops::load_snapshot(origin, meta.token, ring).await },
+            async move {
+                ops::load_snapshot(origin, meta.token, ring, skip_avatars, skip_media).await
+            },
             Message::Refreshed,
+        )
+    }
+
+    fn refresh_task(&self) -> Task<Message> {
+        let skip_avatars: HashSet<String> = self.avatar_handles.keys().cloned().collect();
+        let skip_media: HashSet<String> = self.media_handles.keys().cloned().collect();
+        Self::fetch_refresh_task(
+            self.origin.clone(),
+            self.session.clone(),
+            skip_avatars,
+            skip_media,
         )
     }
 
@@ -1281,7 +1320,18 @@ impl VestenDesktop {
                         self.qr_public_box = None;
                         let cached = chat_cache::load_chat_cache(&meta.user_id);
                         self.msg_cache = cached.messages;
+                        self.outbox = cached.outbox;
+                        self.snap.display_name = if cached.display_name.is_empty() {
+                            meta.handle.clone()
+                        } else {
+                            cached.display_name
+                        };
+                        self.snap.bio = cached.bio;
+                        self.snap.status = cached.status;
+                        self.snap.friends = cached.friends;
                         self.snap.conversations = cached.conversations;
+                        self.snap.moments = cached.moments;
+                        self.snap.plans = cached.plans;
                         self.session = Some(meta.clone());
                         self.recovery_codes = codes;
                         self.recover_token = None;
@@ -1290,7 +1340,12 @@ impl VestenDesktop {
                         self.last_unread_chat = None;
                         self.last_unread_notif = None;
                         self.route = Route::Home;
-                        return Self::fetch_refresh_task(self.origin.clone(), Some(meta));
+                        return Self::fetch_refresh_task(
+                            self.origin.clone(),
+                            Some(meta),
+                            HashSet::new(),
+                            HashSet::new(),
+                        );
                     }
                     Err(e) => self.error = Some(e),
                 }
@@ -1308,6 +1363,8 @@ impl VestenDesktop {
                     });
                 }
                 store::clear_session();
+                self.avatar_handles.clear();
+                self.media_handles.clear();
                 media_cache::clear_all();
                 self.snap = Snapshot::default();
                 self.msg_cache.clear();
@@ -1462,10 +1519,7 @@ impl VestenDesktop {
             }
             Message::Refresh => {
                 self.is_syncing = true;
-                let mut tasks = vec![Self::fetch_refresh_task(
-                    self.origin.clone(),
-                    self.session.clone(),
-                )];
+                let mut tasks = vec![self.refresh_task()];
                 if let Route::Thread(cid) = &self.route {
                     tasks.push(self.load_thread_task(cid.clone(), None));
                 }
@@ -1476,10 +1530,7 @@ impl VestenDesktop {
                     return Task::none();
                 }
                 self.is_syncing = true;
-                let mut tasks = vec![Self::fetch_refresh_task(
-                    self.origin.clone(),
-                    self.session.clone(),
-                )];
+                let mut tasks = vec![self.refresh_task()];
                 if let Route::Thread(cid) = &self.route {
                     tasks.push(self.load_thread_task(cid.clone(), None));
                 }
@@ -1578,10 +1629,14 @@ impl VestenDesktop {
                     self.last_unread_notif = Some(snap.unread_notifications);
 
                     for (uid, bytes) in &snap.avatars {
-                        self.avatar_handles.insert(uid.clone(), decode_handle(bytes));
+                        if !self.avatar_handles.contains_key(uid) {
+                            self.avatar_handles.insert(uid.clone(), decode_handle(bytes));
+                        }
                     }
                     for (mid, bytes) in &snap.media {
-                        self.media_handles.insert(mid.clone(), decode_handle(bytes));
+                        if !self.media_handles.contains_key(mid) {
+                            self.media_handles.insert(mid.clone(), decode_handle(bytes));
+                        }
                     }
                     if self.edit_name.is_empty() {
                         self.edit_name = snap.display_name.clone();
@@ -1822,7 +1877,7 @@ impl VestenDesktop {
                 Ok(()) => {
                     return Task::batch(vec![
                         self.load_thread_task(cid, None),
-                        Self::fetch_refresh_task(self.origin.clone(), self.session.clone()),
+                        self.refresh_task(),
                     ]);
                 }
                 Err(e) => {
@@ -2433,7 +2488,7 @@ impl VestenDesktop {
                 Ok(id) => {
                     self.route = Route::Thread(id.clone());
                     self.open_thread_state(&id);
-                    return Self::fetch_refresh_task(self.origin.clone(), self.session.clone());
+                    return self.refresh_task();
                 }
                 Err(e) => {
                     self.error = Some(e);
@@ -3222,6 +3277,7 @@ impl VestenDesktop {
                 let Some(ring) = meta.key_ring else {
                     return Task::none();
                 };
+                self.avatar_handles.remove(&meta.user_id);
                 let origin = self.origin.clone();
                 return Task::perform(
                     async move {
@@ -3241,6 +3297,7 @@ impl VestenDesktop {
                 let Some(meta) = self.session.clone() else {
                     return Task::none();
                 };
+                self.avatar_handles.remove(&meta.user_id);
                 let origin = self.origin.clone();
                 return Task::perform(
                     async move {
@@ -4053,10 +4110,7 @@ impl VestenDesktop {
                     if !note.is_empty() {
                         self.notice = Some(note);
                     }
-                    let mut tasks = vec![Self::fetch_refresh_task(
-                        self.origin.clone(),
-                        self.session.clone(),
-                    )];
+                    let mut tasks = vec![self.refresh_task()];
                     if matches!(self.route, Route::Settings) {
                         tasks.push(self.load_security_task());
                     }
