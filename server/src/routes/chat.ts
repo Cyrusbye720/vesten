@@ -212,6 +212,7 @@ chat.post('/conversations/dm', rateLimit('dm-create', 60, 3_600_000, 'user'), as
       userId: uuid,
       wrappedSelf: b64(80, 80),
       wrappedOther: b64(80, 80),
+      forceNew: z.boolean().optional(),
     }),
   );
   if (body.userId === me.id) throw new ApiError(400, 'VALIDATION', 'You cannot message yourself.');
@@ -222,7 +223,7 @@ chat.post('/conversations/dm', rateLimit('dm-create', 60, 3_600_000, 'user'), as
   const low = me.id < body.userId ? me.id : body.userId;
   const high = me.id < body.userId ? body.userId : me.id;
   const existing = await one<{ conversation_id: string }>('SELECT conversation_id FROM dm_pairs WHERE user_low = $1 AND user_high = $2', [low, high]);
-  if (existing) return c.json({ id: existing.conversation_id, existing: true });
+  if (existing && !body.forceNew) return c.json({ id: existing.conversation_id, existing: true });
   const conversationId = randomId();
   await tx(async (client) => {
     await client.query("INSERT INTO conversations (id, type, created_by) VALUES ($1, 'dm', $2)", [conversationId, me.id]);
@@ -230,7 +231,11 @@ chat.post('/conversations/dm', rateLimit('dm-create', 60, 3_600_000, 'user'), as
       'INSERT INTO conversation_members (conversation_id, user_id, role, wrapped_key) VALUES ($1, $2, $3, $4), ($1, $5, $6, $7)',
       [conversationId, me.id, 'member', body.wrappedSelf, body.userId, 'member', body.wrappedOther],
     );
-    await client.query('INSERT INTO dm_pairs (user_low, user_high, conversation_id) VALUES ($1, $2, $3)', [low, high, conversationId]);
+    if (existing) {
+      await client.query('UPDATE dm_pairs SET conversation_id = $3 WHERE user_low = $1 AND user_high = $2', [low, high, conversationId]);
+    } else {
+      await client.query('INSERT INTO dm_pairs (user_low, user_high, conversation_id) VALUES ($1, $2, $3)', [low, high, conversationId]);
+    }
   });
   hub.sendToUser(body.userId, { type: 'conversation:new', conversationId });
   hub.sendToUser(me.id, { type: 'conversation:new', conversationId });
