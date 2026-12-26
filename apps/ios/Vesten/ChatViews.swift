@@ -272,14 +272,34 @@ struct ChatThreadView: View {
                                                     Button {
                                                         viewingPhoto = IdentifiableImageData(id: mid, data: data)
                                                     } label: {
-                                                        Image(uiImage: img)
-                                                            .resizable()
-                                                            .scaledToFill()
-                                                            .frame(maxWidth: 220, maxHeight: 200)
-                                                            .clipped()
-                                                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                                                        ZStack {
+                                                            Image(uiImage: img)
+                                                                .resizable()
+                                                                .scaledToFill()
+                                                                .frame(maxWidth: 220, maxHeight: 200)
+                                                                .clipped()
+                                                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                                            if msg.sendState == .sending {
+                                                                RoundedRectangle(cornerRadius: 12)
+                                                                    .fill(Color.black.opacity(0.45))
+                                                                VStack(spacing: 6) {
+                                                                    ProgressView().tint(.white)
+                                                                    Text("Uploading...")
+                                                                        .font(.caption2.weight(.semibold))
+                                                                        .foregroundStyle(.white)
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                     .buttonStyle(.plain)
+                                                } else if msg.mediaId != nil && msg.mediaKind == "image" {
+                                                    HStack(spacing: 8) {
+                                                        ProgressView().scaleEffect(0.8)
+                                                        Text(msg.sendState == .sending ? "Uploading..." : "Loading photo...")
+                                                            .font(.caption)
+                                                            .foregroundStyle(.secondary)
+                                                    }
+                                                    .padding(.vertical, 10)
                                                 }
                                                 if !msg.text.isEmpty {
                                                     let suffix = msg.editedAt != nil ? " (\(i18n.string(for: "home.edited")))" : ""
@@ -379,6 +399,19 @@ struct ChatThreadView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(FrostTheme.elevated)
+                }
+
+                if !vm.isConnected {
+                    HStack(spacing: 8) {
+                        ProgressView().scaleEffect(0.75)
+                        Text("Reconnecting. Queued messages will send when back online.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(FrostTheme.elevated.opacity(0.9))
                 }
 
                 Divider().background(FrostTheme.border.opacity(0.5))

@@ -873,6 +873,7 @@ struct FullScreenImageViewer: View {
     @Environment(\.dismiss) private var dismiss
     @State private var scale: CGFloat = 1.0
     @State private var lastScale: CGFloat = 1.0
+    @State private var savedBanner = false
 
     var body: some View {
         ZStack {
@@ -899,8 +900,20 @@ struct FullScreenImageViewer: View {
                     }
             }
             VStack {
-                HStack {
+                HStack(spacing: 10) {
                     Spacer()
+                    Button {
+                        if let img = UIImage(data: imageData) {
+                            UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
+                            savedBanner = true
+                        }
+                    } label: {
+                        Image(systemName: savedBanner ? "checkmark" : "square.and.arrow.down")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .background(Color.black.opacity(0.55), in: Circle())
+                    }
                     Button {
                         dismiss()
                     } label: {
@@ -910,9 +923,18 @@ struct FullScreenImageViewer: View {
                             .frame(width: 40, height: 40)
                             .background(Color.black.opacity(0.55), in: Circle())
                     }
-                    .padding(16)
                 }
+                .padding(16)
                 Spacer()
+                if savedBanner {
+                    Text("Saved to Photos")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.black.opacity(0.72), in: Capsule())
+                        .padding(.bottom, 28)
+                }
             }
         }
     }

@@ -53,6 +53,7 @@ final class VestenViewModel: ObservableObject {
     @Published var unreadNotifications = 0
     @Published var unreadChats = 0
     @Published var isSyncing = false
+    @Published var isConnected = true
     @Published var refreshRateSec = 2
     @Published var updateAvailable: UpdateInfoDTO?
     @Published var pinEnabled = false
@@ -1229,7 +1230,7 @@ final class VestenViewModel: ObservableObject {
     }
 
     func checkForUpdates() async {
-        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.7.1") {
+        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.7.2") {
             updateAvailable = info
             let key = "vesten_last_notified_update"
             if UserDefaults.standard.string(forKey: key) != ver {
@@ -1372,6 +1373,16 @@ final class VestenViewModel: ObservableObject {
         }
     }
 
+    private func flushPendingMessages() async {
+        for (cid, list) in messagesCache {
+            for msg in list where msg.sendState == .failed && msg.kind == "text" && !msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if let conv = conversations.first(where: { $0.id == cid }) {
+                    await sendMessage(conv: conv, text: msg.text, replyToId: msg.replyToId, existingId: msg.id)
+                }
+            }
+        }
+    }
+
     private func startSyncLoop() {
         syncLoopTask?.cancel()
         syncLoopTask = Task { [weak self] in
@@ -1396,6 +1407,8 @@ final class VestenViewModel: ObservableObject {
                     self.wsTask = socket
                     socket.resume()
                     self.wsConnected = true
+                    self.isConnected = true
+                    Task { await self.flushPendingMessages() }
                     let pingTask = Task {
                         while !Task.isCancelled {
                             try? await Task.sleep(nanoseconds: 15_000_000_000)
@@ -1418,6 +1431,7 @@ final class VestenViewModel: ObservableObject {
                     }
                     pingTask.cancel()
                     self.wsConnected = false
+                    self.isConnected = false
                 }
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }

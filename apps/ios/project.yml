@@ -6,8 +6,8 @@ options:
   createIntermediateGroups: true
 settings:
   base:
-    MARKETING_VERSION: "0.7.1"
-    CURRENT_PROJECT_VERSION: "67"
+    MARKETING_VERSION: "0.7.2"
+    CURRENT_PROJECT_VERSION: "68"
     SWIFT_VERSION: "5.10"
 targets:
   Vesten:
@@ -23,6 +23,7 @@ targets:
         INFOPLIST_KEY_NSCameraUsageDescription: "Capture photos for Embers and encrypted Moments."
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Record encrypted voice notes for your friends."
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Share encrypted photos with your circle."
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Save shared photos to your Photos library."
         INFOPLIST_KEY_CFBundleDisplayName: Vesten
         GENERATE_INFOPLIST_FILE: true
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

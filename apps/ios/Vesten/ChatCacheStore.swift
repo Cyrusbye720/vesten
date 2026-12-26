@@ -38,11 +38,10 @@ enum ChatCacheStore {
         }
         var trimmed: [String: [MessageView]] = [:]
         for (convId, list) in messagesCache {
-            let sentOnly = list.filter { $0.sendState == .sent }
-            if sentOnly.count > maxMessagesPerConversation {
-                trimmed[convId] = Array(sentOnly.suffix(maxMessagesPerConversation))
+            if list.count > maxMessagesPerConversation {
+                trimmed[convId] = Array(list.suffix(maxMessagesPerConversation))
             } else {
-                trimmed[convId] = sentOnly
+                trimmed[convId] = list
             }
         }
         let snapshot = ChatDiskSnapshot(conversations: conversations, messagesByConversation: trimmed)
