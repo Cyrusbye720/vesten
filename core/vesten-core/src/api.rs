@@ -3,6 +3,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::crypto::RecoveryCodeEntry;
@@ -29,25 +30,55 @@ struct ApiErrorInner {
     message: Option<String>,
 }
 
+fn shared_http_client() -> Result<Client, VestenError> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(existing) = CLIENT.get() {
+        return Ok(existing.clone());
+    }
+    let built = Client::builder()
+        .user_agent(format!("Vesten-Native/{}", crate::updater::APP_VERSION))
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(20))
+        .pool_max_idle_per_host(16)
+        .tcp_keepalive(Duration::from_secs(30))
+        .build()
+        .map_err(|e| VestenError::Network(sanitize_network_error(&e)))?;
+    Ok(CLIENT.get_or_init(|| built).clone())
+}
+
+fn shared_media_client() -> Result<Client, VestenError> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(existing) = CLIENT.get() {
+        return Ok(existing.clone());
+    }
+    let built = Client::builder()
+        .user_agent(format!("Vesten-Native/{}", crate::updater::APP_VERSION))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(120))
+        .pool_max_idle_per_host(8)
+        .tcp_keepalive(Duration::from_secs(30))
+        .build()
+        .map_err(|e| VestenError::Network(sanitize_network_error(&e)))?;
+    Ok(CLIENT.get_or_init(|| built).clone())
+}
+
 #[derive(Clone)]
 pub struct ApiClient {
     origin: String,
     http: Client,
+    media_http: Client,
     token: Option<String>,
 }
 
 impl ApiClient {
     pub fn new(origin: impl Into<String>) -> Result<Self, VestenError> {
         let origin = origin.into().trim_end_matches('/').to_string();
-        let http = Client::builder()
-            .user_agent(format!("Vesten-Native/{}", crate::updater::APP_VERSION))
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(20))
-            .build()
-            .map_err(|e| VestenError::Network(sanitize_network_error(&e)))?;
+        let http = shared_http_client()?;
+        let media_http = shared_media_client()?;
         Ok(Self {
             origin,
             http,
+            media_http,
             token: None,
         })
     }
@@ -997,7 +1028,7 @@ impl ApiClient {
             path.push_str(&format!("?conversationId={}", urlencoding_component(cid)));
         }
         let mut req = self
-            .http
+            .media_http
             .post(self.url(&path))
             .header(NATIVE_CLIENT_HEADER, NATIVE_CLIENT_VALUE)
             .header("Origin", "tauri://localhost")
@@ -1033,7 +1064,7 @@ impl ApiClient {
 
     pub async fn download_media(&self, media_id: &str) -> Result<Vec<u8>, VestenError> {
         let mut req = self
-            .http
+            .media_http
             .get(self.url(&format!("/media/{media_id}")))
             .header(NATIVE_CLIENT_HEADER, NATIVE_CLIENT_VALUE);
         if let Some(tok) = &self.token {
