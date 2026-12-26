@@ -1,8 +1,14 @@
 package tech.vesten.app.ui
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -26,6 +32,7 @@ import tech.vesten.app.data.AppVisibility
 import tech.vesten.app.data.UpdateOutcome
 import tech.vesten.app.data.UpdateProgress
 import tech.vesten.app.data.BlockedUserDto
+import tech.vesten.app.data.CachedOutboxItem
 import tech.vesten.app.data.ChatCache
 import tech.vesten.app.data.MediaCache
 import tech.vesten.app.data.ConversationMemberView
@@ -104,6 +111,7 @@ import uniffi.vesten_core.vestenUnwrapKeyRing
 import uniffi.vesten_core.vestenWrapCrewInvite
 import uniffi.vesten_core.vestenWrapKeyFor
 import uniffi.vesten_core.vestenWrapKeyRing
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 data class PendingAttachment(
@@ -194,6 +202,8 @@ class VestenViewModel : ViewModel() {
     private var syncJob: Job? = null
     private var refreshInFlight = false
     private var refreshQueued = false
+    private var flushingOutbox = false
+    private val outbox = mutableListOf<CachedOutboxItem>()
     private var pendingInstallAfterPermission = false
     private val messagesByConv = linkedMapOf<String, List<MessageView>>()
     private val _state = MutableStateFlow(UiState())
@@ -221,6 +231,8 @@ class VestenViewModel : ViewModel() {
             val (cachedConvs, cachedMsgs, cachedMoments) = cache.loadAll(savedUid)
             messagesByConv.clear()
             messagesByConv.putAll(cachedMsgs)
+            outbox.clear()
+            outbox.addAll(cache.loadOutbox(savedUid))
             val hasPin = secureStore.hasPin()
             _state.value = _state.value.copy(
                 initialized = true,
@@ -630,6 +642,7 @@ class VestenViewModel : ViewModel() {
             api.token = null
             ring = null
             messagesByConv.clear()
+            outbox.clear()
             chatCache?.clearUser(uid)
             chatCache?.clearAll()
             mediaCacheStore?.clear()
@@ -795,6 +808,7 @@ class VestenViewModel : ViewModel() {
                         VestenWidgetProvider.updateAll(ctx)
                     }
                     persistChatCache(result.me.id, result.convViews, result.momentViews)
+                    flushOutbox()
                     result.me.avatarMediaId?.let { mid -> fetchMediaBlob(mid, currentRing.profileKey, isAvatar = true, ownerId = result.me.id) }
                     result.friendViews.forEach { f ->
                         if (f.avatarMediaId != null && f.profileKeyB64 != null) {
@@ -974,9 +988,115 @@ class VestenViewModel : ViewModel() {
     ) {
         if (userId.isBlank()) return
         val snapshot = messagesByConv.toMap()
+        val outboxSnapshot = outbox.toList()
         val cacheRef = chatCache ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            cacheRef.save(userId, conversations, snapshot, moments)
+            cacheRef.save(userId, conversations, snapshot, moments, outboxSnapshot)
+        }
+    }
+
+    fun saveImageToGallery(bytes: ByteArray, fileName: String) {
+        val ctx = appContext ?: return
+        val safeBase = fileName.substringBeforeLast('.').ifBlank { "vesten-photo" }
+            .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val ext = fileName.substringAfterLast('.', "jpg").lowercase()
+            .takeIf { it in setOf("jpg", "jpeg", "png", "webp", "gif") } ?: "jpg"
+        val mime = when (ext) {
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            else -> "image/jpeg"
+        }
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, "$safeBase.$ext")
+                        put(MediaStore.Images.Media.MIME_TYPE, mime)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Vesten")
+                            put(MediaStore.Images.Media.IS_PENDING, 1)
+                        }
+                    }
+                    val resolver = ctx.contentResolver
+                    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: return@runCatching false
+                    resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return@runCatching false
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        values.clear()
+                        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                    }
+                    true
+                }.getOrDefault(false)
+            }
+            if (saved) {
+                _state.value = _state.value.copy(banner = "Saved to gallery.")
+            } else {
+                _state.value = _state.value.copy(error = "Could not save image.")
+            }
+        }
+    }
+
+    private fun compressImageIfNeeded(bytes: ByteArray, mime: String): Pair<ByteArray, String> {
+        if (mime.equals("image/gif", ignoreCase = true) || bytes.size <= 450 * 1024) {
+            return bytes to mime
+        }
+        return runCatching {
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching bytes to mime
+            val maxSide = maxOf(bmp.width, bmp.height)
+            val scaled = if (maxSide > 1600) {
+                val ratio = 1600f / maxSide.toFloat()
+                Bitmap.createScaledBitmap(
+                    bmp,
+                    (bmp.width * ratio).toInt().coerceAtLeast(1),
+                    (bmp.height * ratio).toInt().coerceAtLeast(1),
+                    true,
+                )
+            } else bmp
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            if (scaled !== bmp) scaled.recycle()
+            bmp.recycle()
+            val compressed = out.toByteArray()
+            if (compressed.isNotEmpty() && compressed.size < bytes.size) compressed to "image/jpeg"
+            else bytes to mime
+        }.getOrDefault(bytes to mime)
+    }
+
+    private fun flushOutbox() {
+        if (flushingOutbox || outbox.isEmpty()) return
+        val next = outbox.firstOrNull() ?: return
+        val conv = _state.value.conversations.firstOrNull { it.id == next.conversationId } ?: return
+        flushingOutbox = true
+        viewModelScope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    val env = vestenEncryptMessage(conv.keyB64, next.text)
+                    api.sendMessage(next.conversationId, next.id, env.ciphertext, env.nonce, next.replyToId)
+                }
+                outbox.removeAll { it.id == next.id }
+                storeThreadMessages(
+                    next.conversationId,
+                    messagesByConv[next.conversationId].orEmpty().map {
+                        if (it.id == next.id) {
+                            it.copy(
+                                createdAt = raw.createdAt.ifBlank { it.createdAt },
+                                deliveredAt = raw.deliveredAt,
+                                pending = false,
+                                failed = false,
+                            )
+                        } else it
+                    },
+                )
+                if (outbox.isNotEmpty()) {
+                    flushingOutbox = false
+                    flushOutbox()
+                }
+            } catch (_: Throwable) {
+            } finally {
+                flushingOutbox = false
+            }
         }
     }
 
@@ -1140,18 +1260,22 @@ class VestenViewModel : ViewModel() {
                     pending = false,
                     failed = false,
                 )
+                outbox.removeAll { it.id == messageId }
                 storeThreadMessages(
                     conversationId,
                     messagesByConv[conversationId].orEmpty().map { if (it.id == messageId) confirmed else it },
                 )
             }.onFailure { err ->
+                if (outbox.none { it.id == messageId }) {
+                    outbox.add(CachedOutboxItem(messageId, conversationId, body, replyToId, optimistic.createdAt))
+                }
                 storeThreadMessages(
                     conversationId,
                     messagesByConv[conversationId].orEmpty().map {
                         if (it.id == messageId) it.copy(pending = false, failed = true) else it
                     },
                 )
-                _state.value = _state.value.copy(error = err.message ?: "Failed to send message.")
+                _state.value = _state.value.copy(error = err.message ?: "Queued offline. Will retry when online.")
             }
         }
     }
@@ -1185,12 +1309,15 @@ class VestenViewModel : ViewModel() {
         updateConversationPreview(conversationId, "Shared ${att.kind}")
         viewModelScope.launch {
             runCatching {
-                val enc = vestenEncryptBlob(conv.keyB64, att.bytes)
+                val (uploadBytes, uploadMime) = if (att.kind == "image") {
+                    withContext(Dispatchers.IO) { compressImageIfNeeded(att.bytes, att.mime) }
+                } else att.bytes to att.mime
+                val enc = vestenEncryptBlob(conv.keyB64, uploadBytes)
                 val mediaId = api.uploadMedia(enc, conversationId)
-                val env = vestenEncryptMediaMessage(conv.keyB64, caption, mediaId, att.name, att.mime, att.kind, att.bytes.size.toULong())
+                val env = vestenEncryptMediaMessage(conv.keyB64, caption, mediaId, att.name, uploadMime, att.kind, uploadBytes.size.toULong())
                 val raw = api.sendMessage(conversationId, messageId, env.ciphertext, env.nonce, replyToId)
                 if (att.kind == "image") {
-                    val updatedCache = (_state.value.mediaCache - tempMediaId) + (mediaId to att.bytes)
+                    val updatedCache = (_state.value.mediaCache - tempMediaId) + (mediaId to uploadBytes)
                     _state.value = _state.value.copy(mediaCache = updatedCache)
                 }
                 val confirmed = optimistic.copy(
@@ -2079,6 +2206,7 @@ class VestenViewModel : ViewModel() {
                         ws = socket
                         AppVisibility.wsConnected = true
                         _state.value = _state.value.copy(connected = true)
+                        flushOutbox()
                     }
                 }
                 delay(2000)

@@ -522,6 +522,7 @@ private fun VestenRoot(
                     onOpenChatInfo = { nav.navigate("chat-info/$cid") },
                     onOpenUser = openUser,
                     onRetry = { msg -> vm.retryMessage(cid, msg) },
+                    onSaveImage = vm::saveImageToGallery,
                 )
             }
             composable("chat-info/{cid}", arguments = listOf(navArgument("cid") { type = NavType.StringType })) { back ->

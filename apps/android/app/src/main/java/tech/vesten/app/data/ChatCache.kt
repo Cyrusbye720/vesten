@@ -106,10 +106,20 @@ data class CachedMoment(
 )
 
 @Serializable
+data class CachedOutboxItem(
+    val id: String,
+    val conversationId: String,
+    val text: String,
+    val replyToId: String? = null,
+    val createdAt: String,
+)
+
+@Serializable
 data class ChatCachePayload(
     val conversations: List<CachedConversation> = emptyList(),
     val messagesByConv: Map<String, List<CachedMessage>> = emptyMap(),
     val moments: List<CachedMoment> = emptyList(),
+    val outbox: List<CachedOutboxItem> = emptyList(),
 )
 
 class ChatCache(context: Context) {
@@ -140,22 +150,33 @@ class ChatCache(context: Context) {
         return Triple(convs, msgs, moments)
     }
 
+    fun loadOutbox(userId: String): List<CachedOutboxItem> {
+        if (userId.isBlank()) return emptyList()
+        val file = userFile(userId)
+        if (!file.exists()) return emptyList()
+        val payload = runCatching { json.decodeFromString<ChatCachePayload>(file.readText()) }.getOrNull()
+            ?: return emptyList()
+        return payload.outbox
+    }
+
     fun save(
         userId: String,
         conversations: List<ConversationView>,
         messagesByConv: Map<String, List<MessageView>>,
         moments: List<MomentView> = emptyList(),
+        outbox: List<CachedOutboxItem> = emptyList(),
     ) {
         if (userId.isBlank()) return
         runCatching {
             rootDir.mkdirs()
             val trimmedMessages = messagesByConv.mapValues { (_, list) ->
-                list.filterNot { it.pending || it.failed }.takeLast(maxMessagesPerConversation).map { it.toCached() }
+                list.takeLast(maxMessagesPerConversation).map { it.toCached() }
             }
             val payload = ChatCachePayload(
                 conversations = conversations.map { it.toCached() },
                 messagesByConv = trimmedMessages,
                 moments = moments.take(maxMoments).map { it.toCached() },
+                outbox = outbox,
             )
             val target = userFile(userId)
             val tmp = File(rootDir, "${target.name}.tmp")

@@ -222,6 +222,7 @@ fun ChatThreadScreen(
     onOpenChatInfo: () -> Unit = {},
     onOpenUser: (String) -> Unit,
     onRetry: (MessageView) -> Unit = {},
+    onSaveImage: (ByteArray, String) -> Unit = { _, _ -> },
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -298,7 +299,12 @@ fun ChatThreadScreen(
     }
 
     viewingPhoto?.let { (bytes, name) ->
-        FullScreenImageViewer(bytes = bytes, contentDescription = name, onDismiss = { viewingPhoto = null })
+        FullScreenImageViewer(
+            bytes = bytes,
+            contentDescription = name,
+            onSave = { onSaveImage(bytes, name) },
+            onDismiss = { viewingPhoto = null },
+        )
     }
 
     val lastMsgId = visibleMessages.lastOrNull()?.id
@@ -512,18 +518,57 @@ fun ChatThreadScreen(
                                         val bytes = state.mediaCache[msg.mediaId]
                                         val bmp = remember(bytes) { bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() } }
                                         if (bmp != null) {
-                                            Image(
-                                                bitmap = bmp,
-                                                contentDescription = msg.mediaName,
-                                                contentScale = ContentScale.Crop,
+                                            Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .height(180.dp)
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .clickable { bytes?.let { viewingPhoto = it to (msg.mediaName ?: "photo") } },
-                                            )
+                                                    .clickable { bytes?.let { viewingPhoto = it to (msg.mediaName ?: "photo.jpg") } },
+                                            ) {
+                                                Image(
+                                                    bitmap = bmp,
+                                                    contentDescription = msg.mediaName,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                                if (msg.pending) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .background(Color.Black.copy(alpha = 0.48f)),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Column(
+                                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                        ) {
+                                                            CircularProgressIndicator(
+                                                                modifier = Modifier.size(26.dp),
+                                                                strokeWidth = 2.5.dp,
+                                                                color = Color.White,
+                                                            )
+                                                            Text("Uploading...", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         } else {
-                                            Text(stringResource(R.string.chats_loading_photo), fontSize = 12.sp, color = if (msg.mine) outText else inText)
+                                            Row(
+                                                modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = if (msg.mine) outText else accent,
+                                                )
+                                                Text(
+                                                    if (msg.pending) "Uploading..." else stringResource(R.string.chats_loading_photo),
+                                                    fontSize = 12.sp,
+                                                    color = if (msg.mine) outText else inText,
+                                                )
+                                            }
                                         }
                                     } else if (msg.mediaId != null) {
                                         Text("${msg.mediaKind ?: "File"}: ${msg.mediaName ?: "attachment"}", fontSize = 13.sp, color = if (msg.mine) outText else inText)
@@ -606,6 +651,23 @@ fun ChatThreadScreen(
             }
         }
 
+        if (!state.connected) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.6.dp, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    "Reconnecting. Queued messages will send when back online.",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         replyTarget?.let { r ->
             Row(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.chats_replying_to, r.text.take(40)), fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
