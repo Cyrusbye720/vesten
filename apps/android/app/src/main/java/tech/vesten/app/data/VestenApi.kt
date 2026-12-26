@@ -374,12 +374,18 @@ class VestenApi(private val origin: String = "https://vesten.tech") {
         return json.decodeFromJsonElement(obj["conversations"]!!)
     }
 
-    suspend fun openDm(userId: String, wrappedSelf: String, wrappedOther: String): String {
+    suspend fun openDm(
+        userId: String,
+        wrappedSelf: String,
+        wrappedOther: String,
+        forceNew: Boolean = false,
+    ): String {
         val obj = json.parseToJsonElement(
             request("POST", "/conversations/dm", buildJsonObject {
                 put("userId", userId)
                 put("wrappedSelf", wrappedSelf)
                 put("wrappedOther", wrappedOther)
+                if (forceNew) put("forceNew", true)
             }),
         ).jsonObject
         return obj["id"]!!.jsonPrimitive.content

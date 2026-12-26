@@ -24,7 +24,7 @@ final class VestenApi {
         req.httpMethod = method
         req.setValue("native", forHTTPHeaderField: "X-Vesten-Client")
         req.setValue("tauri://localhost", forHTTPHeaderField: "Origin")
-        req.setValue("Vesten-iOS/0.7.6", forHTTPHeaderField: "User-Agent")
+        req.setValue("Vesten-iOS/0.7.7", forHTTPHeaderField: "User-Agent")
         if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -202,8 +202,10 @@ final class VestenApi {
         struct Resp: Codable { let conversations: [RawConversationDTO] }
         return try decoder.decode(Resp.self, from: try await fetchData(method: "GET", path: "/conversations")).conversations
     }
-    func openDm(userId: String, wrappedSelf: String, wrappedOther: String) async throws -> String {
-        let data = try await fetchData(method: "POST", path: "/conversations/dm", body: ["userId": userId, "wrappedSelf": wrappedSelf, "wrappedOther": wrappedOther])
+    func openDm(userId: String, wrappedSelf: String, wrappedOther: String, forceNew: Bool = false) async throws -> String {
+        var body: [String: Any] = ["userId": userId, "wrappedSelf": wrappedSelf, "wrappedOther": wrappedOther]
+        if forceNew { body["forceNew"] = true }
+        let data = try await fetchData(method: "POST", path: "/conversations/dm", body: body)
         guard let id = (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["id"] as? String else { throw ApiError.invalid }
         return id
     }

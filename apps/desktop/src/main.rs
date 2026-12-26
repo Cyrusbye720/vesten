@@ -2504,7 +2504,27 @@ impl VestenDesktop {
                         let ws =
                             wrap_key_for(&ck, &ring.box_public_key).map_err(|e| e.to_string())?;
                         let wo = wrap_key_for(&ck, &f.pub_box).map_err(|e| e.to_string())?;
-                        api.open_dm(&f.id, &ws, &wo)
+                        let id = api
+                            .open_dm(&f.id, &ws, &wo)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let convs = api.conversations().await.unwrap_or_default();
+                        let readable = convs.iter().find(|c| c.id == id).map(|c| {
+                            vesten_core::crypto::unwrap_key_for(
+                                &c.wrapped_key,
+                                &ring.box_public_key,
+                                &ring.box_private_key,
+                            )
+                            .is_ok()
+                        }).unwrap_or(false);
+                        if readable {
+                            return Ok(id);
+                        }
+                        let fk = create_conversation_key();
+                        let fws = wrap_key_for(&fk, &ring.box_public_key)
+                            .map_err(|e| e.to_string())?;
+                        let fwo = wrap_key_for(&fk, &f.pub_box).map_err(|e| e.to_string())?;
+                        api.open_dm_with_rekey(&f.id, &fws, &fwo, true)
                             .await
                             .map_err(|e| e.to_string())
                     },

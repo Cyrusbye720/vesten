@@ -1354,7 +1354,11 @@ class VestenViewModel : ViewModel() {
 
     fun sendMessage(conversationId: String, text: String, replyToId: String? = null) {
         val body = text.trim()
-        val conv = _state.value.conversations.firstOrNull { it.id == conversationId } ?: return
+        val conv = _state.value.conversations.firstOrNull { it.id == conversationId }
+        if (conv == null) {
+            _state.value = _state.value.copy(error = "Could not open this encrypted chat. Go back to Friends and tap Message again.")
+            return
+        }
         if (body.isEmpty()) return
         val messageId = vestenNewId()
         val optimistic = MessageView(
@@ -1407,7 +1411,11 @@ class VestenViewModel : ViewModel() {
     }
 
     fun sendMediaMessage(conversationId: String, att: PendingAttachment, caption: String = "", replyToId: String? = null) {
-        val conv = _state.value.conversations.firstOrNull { it.id == conversationId } ?: return
+        val conv = _state.value.conversations.firstOrNull { it.id == conversationId }
+        if (conv == null) {
+            _state.value = _state.value.copy(error = "Could not open this encrypted chat. Go back to Friends and tap Message again.")
+            return
+        }
         if (att.bytes.size > 24 * 1024 * 1024) {
             _state.value = _state.value.copy(error = "Files must be 24 MB or smaller.")
             return
@@ -1551,7 +1559,56 @@ class VestenViewModel : ViewModel() {
                 val convKey = vestenNewConversationKey()
                 val ws = vestenWrapKeyFor(convKey, currentRing.boxPublicKey)
                 val wo = vestenWrapKeyFor(convKey, friend.pubBox)
-                val id = api.openDm(friend.id, ws, wo)
+                var id = withContext(Dispatchers.IO) { api.openDm(friend.id, ws, wo, forceNew = false) }
+                val rawConvs = withContext(Dispatchers.IO) { api.conversations() }
+                val matched = rawConvs.firstOrNull { it.id == id }
+                val canDecrypt = matched != null && runCatching {
+                    vestenUnwrapKeyFor(matched.wrappedKey, currentRing.boxPublicKey, currentRing.boxPrivateKey)
+                }.isSuccess
+                if (!canDecrypt) {
+                    val freshKey = vestenNewConversationKey()
+                    val freshWs = vestenWrapKeyFor(freshKey, currentRing.boxPublicKey)
+                    val freshWo = vestenWrapKeyFor(freshKey, friend.pubBox)
+                    id = withContext(Dispatchers.IO) { api.openDm(friend.id, freshWs, freshWo, forceNew = true) }
+                    val placeholder = ConversationView(
+                        id = id,
+                        type = "dm",
+                        role = "member",
+                        keyB64 = freshKey,
+                        title = friend.displayName.ifBlank { friend.handle },
+                        note = "",
+                        subtitle = "@${friend.handle}",
+                        preview = "Start a conversation",
+                        unread = 0,
+                        online = friend.online,
+                        otherUserId = friend.id,
+                        otherLastSeenAt = friend.lastSeenAt,
+                        members = emptyList(),
+                    )
+                    val updated = listOf(placeholder) + _state.value.conversations.filterNot { it.id == id }
+                    _state.value = _state.value.copy(conversations = updated)
+                } else {
+                    val key = vestenUnwrapKeyFor(matched!!.wrappedKey, currentRing.boxPublicKey, currentRing.boxPrivateKey)
+                    val placeholder = ConversationView(
+                        id = id,
+                        type = "dm",
+                        role = matched.role,
+                        keyB64 = key,
+                        title = friend.displayName.ifBlank { friend.handle },
+                        note = "",
+                        subtitle = "@${friend.handle}",
+                        preview = "Start a conversation",
+                        unread = matched.unread,
+                        online = friend.online,
+                        otherUserId = friend.id,
+                        otherLastSeenAt = friend.lastSeenAt,
+                        members = matched.members.map {
+                            ConversationMemberView(it.id, it.handle, it.role, it.online, it.lastSeenAt, it.lastReadAt)
+                        },
+                    )
+                    val updated = listOf(placeholder) + _state.value.conversations.filterNot { it.id == id }
+                    _state.value = _state.value.copy(conversations = updated)
+                }
                 refreshAll()
                 onOpened(id)
             }.onFailure { err -> _state.value = _state.value.copy(error = err.message ?: "Could not open chat.") }

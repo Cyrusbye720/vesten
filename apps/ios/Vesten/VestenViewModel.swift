@@ -948,7 +948,15 @@ final class VestenViewModel: ObservableObject {
             let wo = try vestenWrapKeyFor(secretB64: ck, recipientPubB64: friend.pubBox)
             let id = try await api.openDm(userId: friend.id, wrappedSelf: ws, wrappedOther: wo)
             await refreshAll()
-            return conversations.first { $0.id == id }
+            if let opened = conversations.first(where: { $0.id == id }) {
+                return opened
+            }
+            let freshKey = vestenNewConversationKey()
+            let freshWs = try vestenWrapKeyFor(secretB64: freshKey, recipientPubB64: currentRing.boxPublicKey)
+            let freshWo = try vestenWrapKeyFor(secretB64: freshKey, recipientPubB64: friend.pubBox)
+            let freshId = try await api.openDm(userId: friend.id, wrappedSelf: freshWs, wrappedOther: freshWo, forceNew: true)
+            await refreshAll()
+            return conversations.first { $0.id == freshId }
         } catch { errorMessage = error.localizedDescription; return nil }
     }
 
@@ -1307,7 +1315,7 @@ final class VestenViewModel: ObservableObject {
     }
 
     func checkForUpdates() async {
-        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.7.6") {
+        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.7.7") {
             updateAvailable = info
             let key = "vesten_last_notified_update"
             if UserDefaults.standard.string(forKey: key) != ver {

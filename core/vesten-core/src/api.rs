@@ -331,6 +331,17 @@ impl ApiClient {
         wrapped_self: &str,
         wrapped_other: &str,
     ) -> Result<String, VestenError> {
+        self.open_dm_with_rekey(user_id, wrapped_self, wrapped_other, false)
+            .await
+    }
+
+    pub async fn open_dm_with_rekey(
+        &self,
+        user_id: &str,
+        wrapped_self: &str,
+        wrapped_other: &str,
+        force_new: bool,
+    ) -> Result<String, VestenError> {
         #[derive(Deserialize)]
         struct Resp {
             id: String,
@@ -343,6 +354,7 @@ impl ApiClient {
                     "userId": user_id,
                     "wrappedSelf": wrapped_self,
                     "wrappedOther": wrapped_other,
+                    "forceNew": force_new,
                 })),
             )
             .await?;

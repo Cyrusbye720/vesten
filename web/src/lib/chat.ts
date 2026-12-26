@@ -1,6 +1,6 @@
 import { api } from './api';
-import { KeyRing, createConversationKey, encryptJson, wrapKeyFor } from './crypto';
-import type { ConversationView, FriendView } from '../types';
+import { KeyRing, createConversationKey, encryptJson, unwrapKeyFor, wrapKeyFor } from './crypto';
+import type { ConversationView, FriendView, RawConversation } from '../types';
 
 type KeyPeer = Pick<FriendView, 'id' | 'pubBox'>;
 
@@ -12,7 +12,33 @@ export async function openDirectConversation(friend: KeyPeer, keyring: KeyRing):
     method: 'POST',
     body: { userId: friend.id, wrappedSelf, wrappedOther },
   });
-  return response.id;
+  if (!response.existing) return response.id;
+  let needsRekey = false;
+  try {
+    const convs = await api<{ conversations: RawConversation[] }>('/conversations');
+    const matched = convs.conversations.find((item) => item.id === response.id);
+    if (!matched) {
+      needsRekey = true;
+    } else {
+      try {
+        unwrapKeyFor(matched.wrappedKey, keyring.boxPublicKey, keyring.boxPrivateKey);
+        return response.id;
+      } catch {
+        needsRekey = true;
+      }
+    }
+  } catch {
+    return response.id;
+  }
+  if (!needsRekey) return response.id;
+  const freshKey = createConversationKey();
+  const freshSelf = wrapKeyFor(freshKey, keyring.boxPublicKey);
+  const freshOther = wrapKeyFor(freshKey, friend.pubBox);
+  const fresh = await api<{ id: string; existing: boolean }>('/conversations/dm', {
+    method: 'POST',
+    body: { userId: friend.id, wrappedSelf: freshSelf, wrappedOther: freshOther, forceNew: true },
+  });
+  return fresh.id;
 }
 
 export async function createCrewConversation(
