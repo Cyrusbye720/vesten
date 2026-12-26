@@ -159,6 +159,8 @@ final class I18n: ObservableObject {
             "chat.startConversation": "Start a conversation",
             "chat.membersCount": "%d members",
             "chat.sending": "Sending...",
+            "chat.sent": "Sent",
+            "chat.delivered": "Delivered",
             "chat.failedTapRetry": "Not sent. Tap to retry.",
             "chat.seen": "Seen %@",
             "chat.newCrew": "New Crew",

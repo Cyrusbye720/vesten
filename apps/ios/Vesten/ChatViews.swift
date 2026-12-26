@@ -2,6 +2,45 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
+struct StarReceiptView: View {
+    let sendState: MessageSendState
+    let delivered: Bool
+    let seen: Bool
+
+    private static let seenBlue = Color(red: 0.36, green: 0.84, blue: 1.0)
+
+    var body: some View {
+        switch sendState {
+        case .failed:
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(FrostTheme.crimson)
+        case .sending:
+            Image(systemName: "star")
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary.opacity(0.7))
+        case .sent:
+            if seen {
+                HStack(spacing: -3) {
+                    Image(systemName: "star.fill").font(.system(size: 9))
+                    Image(systemName: "star.fill").font(.system(size: 9))
+                }
+                .foregroundStyle(Self.seenBlue)
+            } else if delivered {
+                HStack(spacing: -3) {
+                    Image(systemName: "star.fill").font(.system(size: 9))
+                    Image(systemName: "star.fill").font(.system(size: 9))
+                }
+                .foregroundStyle(.secondary)
+            } else {
+                Image(systemName: "star.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary.opacity(0.85))
+            }
+        }
+    }
+}
+
 struct ChatsInboxView: View {
     @ObservedObject var vm: VestenViewModel
     let onOpenConversation: (ConversationView) -> Void
@@ -11,7 +50,15 @@ struct ChatsInboxView: View {
     var body: some View {
         List {
             if vm.conversations.isEmpty {
-                Text(i18n.string(for: "chat.empty")).foregroundStyle(.secondary)
+                if vm.isSyncing {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                        Spacer()
+                    }
+                } else {
+                    Text(i18n.string(for: "chat.empty")).foregroundStyle(.secondary)
+                }
             } else {
                 ForEach(vm.conversations) { conv in
                     HStack(spacing: 12) {
@@ -270,25 +317,38 @@ struct ChatThreadView: View {
                                                 .font(.caption)
                                                 .padding(.horizontal, 8)
                                         }
-                                        if msg.mine && msg.sendState == .sending {
-                                            Text(i18n.string(for: "chat.sending"))
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                                .padding(.horizontal, 8)
-                                        } else if msg.mine && msg.sendState == .failed {
-                                            Button {
-                                                Task { await vm.retryFailedMessage(conv: current, message: msg) }
-                                            } label: {
-                                                Text(i18n.string(for: "chat.failedTapRetry"))
-                                                    .font(.caption2.weight(.semibold))
-                                                    .foregroundStyle(FrostTheme.crimson)
+                                        if msg.mine && !msg.deleted {
+                                            let isDelivered = DateFormatting.isDelivered(for: msg)
+                                            let isSeen = (DateFormatting.seenLabel(for: msg, in: current, myUserId: vm.userId) != nil)
+                                            HStack(spacing: 4) {
+                                                StarReceiptView(
+                                                    sendState: msg.sendState,
+                                                    delivered: isDelivered,
+                                                    seen: isSeen
+                                                )
+                                                if msg.sendState == .sending {
+                                                    Text(i18n.string(for: "chat.sending"))
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.secondary)
+                                                } else if msg.sendState == .failed {
+                                                    Button {
+                                                        Task { await vm.retryFailedMessage(conv: current, message: msg) }
+                                                    } label: {
+                                                        Text(i18n.string(for: "chat.failedTapRetry"))
+                                                            .font(.caption2.weight(.semibold))
+                                                            .foregroundStyle(FrostTheme.crimson)
+                                                    }
+                                                } else if let seenText {
+                                                    Text(seenText)
+                                                        .font(.caption2)
+                                                        .foregroundStyle(Color(red: 0.36, green: 0.84, blue: 1.0))
+                                                } else if msg.id == lastSentOutgoingId {
+                                                    Text(isDelivered ? i18n.string(for: "chat.delivered") : i18n.string(for: "chat.sent"))
+                                                        .font(.caption2)
+                                                        .foregroundStyle(.secondary)
+                                                }
                                             }
                                             .padding(.horizontal, 8)
-                                        } else if let seenText {
-                                            Text(seenText)
-                                                .font(.caption2)
-                                                .foregroundStyle(FrostTheme.sapphireSoft)
-                                                .padding(.horizontal, 8)
                                         }
                                     }
                                 }
@@ -400,6 +460,10 @@ struct ChatThreadView: View {
                 .buttonStyle(.plain)
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if vm.isSyncing {
+                    ProgressView()
+                        .scaleEffect(0.75)
+                }
                 Button { searchOpen.toggle(); if !searchOpen { searchQuery = "" } } label: {
                     Image(systemName: "magnifyingglass")
                 }

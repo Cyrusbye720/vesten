@@ -143,6 +143,7 @@ struct RawMessageDTO: Codable, Identifiable {
     let ciphertext: String?
     let nonce: String?
     let createdAt: String
+    let deliveredAt: String?
     let editedAt: String?
     let forwarded: Bool?
     let expiresAt: String?
@@ -384,6 +385,7 @@ struct MessageView: Identifiable, Equatable, Codable {
     let mediaName: String?
     let mediaKind: String?
     var createdAt: String
+    var deliveredAt: String? = nil
     var editedAt: String?
     var deleted: Bool
     var reactions: [ReactionView]
@@ -505,6 +507,11 @@ enum DateFormatting {
             return timeFormatter.string(from: date)
         }
         return dateTimeFormatter.string(from: date)
+    }
+
+    static func isDelivered(for message: MessageView) -> Bool {
+        guard message.mine, !message.deleted, message.sendState == .sent else { return false }
+        return !(message.deliveredAt ?? "").isEmpty
     }
 
     static func seenLabel(for message: MessageView, in conversation: ConversationView, myUserId: String) -> String? {

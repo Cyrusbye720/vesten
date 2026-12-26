@@ -149,6 +149,17 @@ struct AccountSettingsView: View {
 
     var body: some View {
         Form {
+            Section("Sync refresh rate") {
+                Picker("Refresh rate", selection: Binding(get: { vm.refreshRateSec }, set: { vm.setRefreshRate($0) })) {
+                    Text("Fast (2s)").tag(2)
+                    Text("Balanced (4s)").tag(4)
+                    Text("Saver (10s)").tag(10)
+                }
+                .pickerStyle(.segmented)
+                Text("Controls how quickly Vesten refreshes while reconnecting.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Section("App PIN lock") {
                 Text(vm.pinEnabled ? "PIN lock is enabled on this device." : "Add a local 4 to 6 digit PIN so reopening Vesten unlocks quickly.")
                     .font(.caption)

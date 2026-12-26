@@ -23,7 +23,7 @@ final class VestenApi {
         req.httpMethod = method
         req.setValue("native", forHTTPHeaderField: "X-Vesten-Client")
         req.setValue("tauri://localhost", forHTTPHeaderField: "Origin")
-        req.setValue("Vesten-iOS/0.7.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("Vesten-iOS/0.7.1", forHTTPHeaderField: "User-Agent")
         if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -269,6 +269,13 @@ final class VestenApi {
         let data = try await fetchData(method: "PUT", path: "/conversations/\(conversationId)/read", body: [:])
         struct Resp: Codable { let ok: Bool?; let readAt: String? }
         return (try? decoder.decode(Resp.self, from: data))?.readAt
+    }
+
+    @discardableResult
+    func markDelivered(conversationId: String) async throws -> String? {
+        let data = try await fetchData(method: "PUT", path: "/conversations/\(conversationId)/delivered", body: [:])
+        struct Resp: Codable { let ok: Bool?; let deliveredAt: String? }
+        return (try? decoder.decode(Resp.self, from: data))?.deliveredAt
     }
 
     func moments(archived: Bool = false, pageToken: String? = nil) async throws -> MomentsPageDTO {

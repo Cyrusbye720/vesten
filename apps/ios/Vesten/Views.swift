@@ -241,6 +241,17 @@ struct HomeFeedView: View {
                         }
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
+                        if vm.isSyncing {
+                            ProgressView()
+                                .scaleEffect(0.75)
+                        } else {
+                            Button {
+                                Task { await vm.refreshAll() }
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                                    .foregroundStyle(.white)
+                            }
+                        }
                         NavigationLink(destination: NotificationsView(vm: vm)) {
                             ZStack(alignment: .topTrailing) {
                                 Image(systemName: vm.unreadNotifications > 0 ? "bell.badge.fill" : "bell")
@@ -401,14 +412,19 @@ struct HomeFeedView: View {
                 Divider().background(FrostTheme.border.opacity(0.5))
 
                 if feed.isEmpty {
-                    VStack(spacing: 10) {
-                        Text(i18n.string(for: "home.noMoments")).font(.headline).foregroundStyle(.white)
-                        Text(i18n.string(for: "home.noMomentsHint")).font(.footnote).foregroundStyle(.secondary)
-                        Button(i18n.string(for: "home.newPost")) { tab = 2 }
-                            .buttonStyle(.borderedProminent)
-                            .tint(FrostTheme.sapphire)
+                    if vm.isSyncing {
+                        ProgressView()
+                            .padding(48)
+                    } else {
+                        VStack(spacing: 10) {
+                            Text(i18n.string(for: "home.noMoments")).font(.headline).foregroundStyle(.white)
+                            Text(i18n.string(for: "home.noMomentsHint")).font(.footnote).foregroundStyle(.secondary)
+                            Button(i18n.string(for: "home.newPost")) { tab = 2 }
+                                .buttonStyle(.borderedProminent)
+                                .tint(FrostTheme.sapphire)
+                        }
+                        .padding(40)
                     }
-                    .padding(40)
                 }
 
                 ForEach(feed) { moment in

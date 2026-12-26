@@ -52,6 +52,8 @@ final class VestenViewModel: ObservableObject {
     @Published var avatarCache: [String: Data] = [:]
     @Published var unreadNotifications = 0
     @Published var unreadChats = 0
+    @Published var isSyncing = false
+    @Published var refreshRateSec = 2
     @Published var updateAvailable: UpdateInfoDTO?
     @Published var pinEnabled = false
     @Published var pinLocked = false
@@ -62,12 +64,17 @@ final class VestenViewModel: ObservableObject {
     private var ring: KeyRing?
     private var wsTask: URLSessionWebSocketTask?
     private var wsLoopTask: Task<Void, Never>?
+    private var syncLoopTask: Task<Void, Never>?
+    private var wsConnected = false
+    private var refreshInFlight = false
     private var activeConversationId: String?
     private var messagesCache: [String: [MessageView]] = [:]
     private var pendingPhotoData: [String: Data] = [:]
     private var hasCompletedInitialLoad = false
 
     init() {
+        let savedRefresh = UserDefaults.standard.integer(forKey: "vesten_refresh_rate_sec")
+        refreshRateSec = (2...15).contains(savedRefresh) ? savedRefresh : 2
         if let token = KeychainStore.load(key: "token"),
            let rawRing = KeychainStore.load(key: "keyring") {
             let parts = rawRing.split(separator: "|").map(String.init)
@@ -85,10 +92,19 @@ final class VestenViewModel: ObservableObject {
                 let hasPin = (KeychainStore.load(key: "pin_salt") != nil && KeychainStore.load(key: "pin_verifier") != nil)
                 pinEnabled = hasPin
                 pinLocked = hasPin
-                Task { await refreshAll(); startRealtime() }
+                Task { await refreshAll(); startRealtime(); startSyncLoop() }
             }
         }
         Task { await checkForUpdates() }
+    }
+
+    func setRefreshRate(_ seconds: Int) {
+        let clamped = min(15, max(2, seconds))
+        refreshRateSec = clamped
+        UserDefaults.standard.set(clamped, forKey: "vesten_refresh_rate_sec")
+        if signedIn {
+            startSyncLoop()
+        }
     }
 
     func requestNotificationPermissionOnce() {
@@ -164,6 +180,7 @@ final class VestenViewModel: ObservableObject {
             requestNotificationPermissionOnce()
             await refreshAll()
             startRealtime()
+            startSyncLoop()
         } catch { errorMessage = error.localizedDescription }
         busy = false
     }
@@ -194,6 +211,7 @@ final class VestenViewModel: ObservableObject {
             requestNotificationPermissionOnce()
             await refreshAll()
             startRealtime()
+            startSyncLoop()
         } catch { errorMessage = error.localizedDescription }
         busy = false
     }
@@ -221,7 +239,7 @@ final class VestenViewModel: ObservableObject {
             guard let token = auth.token else { throw ApiError.invalid }
             persistSession(token: token, user: auth.user, ring: recovered)
             recoveryResetToken = nil; recoveryWrappedBackup = nil; recoveryCodes = kit.codes; signedIn = true
-            await refreshAll(); startRealtime()
+            await refreshAll(); startRealtime(); startSyncLoop()
         } catch { errorMessage = error.localizedDescription }
     }
 
@@ -233,6 +251,9 @@ final class VestenViewModel: ObservableObject {
         await api.logout()
         wsLoopTask?.cancel()
         wsLoopTask = nil
+        syncLoopTask?.cancel()
+        syncLoopTask = nil
+        wsConnected = false
         wsTask?.cancel(with: .goingAway, reason: nil)
         wsTask = nil
         let previousUserId = userId
@@ -264,12 +285,25 @@ final class VestenViewModel: ObservableObject {
     }
 
     func refreshAll() async {
-        guard let currentRing = ring else { return }
+        guard let currentRing = ring, !refreshInFlight else { return }
+        refreshInFlight = true
+        isSyncing = true
+        defer {
+            refreshInFlight = false
+            isSyncing = false
+        }
         do {
             let previousUnreadNotifs = unreadNotifications
-            let me = try await api.me()
+            async let meReq = api.me()
+            async let fRespReq = api.friends()
+            async let rawConvsReq = api.conversations()
+            async let mPageReq = api.moments()
+            async let rawPlansReq = api.plans()
+            async let notifsReq = api.notifications()
+            let (me, fResp, rawConvs, mPage, rawPlans, notifsResult) = try await (
+                meReq, fRespReq, rawConvsReq, mPageReq, rawPlansReq, notifsReq
+            )
             let myProf = me.profile.flatMap { try? vestenDecryptProfile(profileKeyB64: currentRing.profileKey, envelope: CipherEnvelope(ciphertext: $0.ciphertext, nonce: $0.nonce)) }
-            let fResp = try await api.friends()
             var friendList: [FriendView] = []
             var friendMap: [String: FriendView] = [:]
             for f in fResp.friends {
@@ -306,7 +340,6 @@ final class VestenViewModel: ObservableObject {
                 friendList.append(view); friendMap[f.id] = view
             }
 
-            let rawConvs = try await api.conversations()
             var convViews: [ConversationView] = []
             var convMap: [String: ConversationView] = [:]
             for c in rawConvs {
@@ -355,10 +388,8 @@ final class VestenViewModel: ObservableObject {
                 convViews.append(view); convMap[c.id] = view
             }
 
-            let mPage = try await api.moments()
             let momentViews = decodeMoments(mPage.items, ring: currentRing)
 
-            let rawPlans = try await api.plans()
             let planViews: [PlanView] = rawPlans.compactMap { p in
                 guard let conv = convMap[p.conversationId],
                       let data = try? vestenDecryptPlan(convKeyB64: conv.keyB64, envelope: CipherEnvelope(ciphertext: p.ciphertext, nonce: p.nonce)) else { return nil }
@@ -372,7 +403,7 @@ final class VestenViewModel: ObservableObject {
                 return PlanView(id: p.id, conversationId: p.conversationId, conversationTitle: conv.title, convKeyB64: conv.keyB64, title: data.title, startsAt: data.startsAt, location: data.location, notes: data.notes, goingCount: going, maybeCount: maybe, myRsvp: my)
             }
 
-            let (notifs, unreadN) = try await api.notifications()
+            let (notifs, unreadN) = notifsResult
             userId = me.id; handle = me.handle; avatarMediaId = me.avatarMediaId
             discoverable = me.settings?.discoverable ?? true
             presenceVisible = me.settings?.presenceVisible ?? true
@@ -505,10 +536,14 @@ final class VestenViewModel: ObservableObject {
     private func mergeMessages(convId: String, incoming: [MessageView]) {
         var byId: [String: MessageView] = [:]
         let current = messagesCache[convId] ?? []
+        let prevById = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for item in current where item.sendState != .sent {
             byId[item.id] = item
         }
-        for item in incoming {
+        for var item in incoming {
+            if item.deliveredAt == nil, let prev = prevById[item.id]?.deliveredAt {
+                item.deliveredAt = prev
+            }
             byId[item.id] = item
         }
         let sorted = byId.values.sorted { lhs, rhs in
@@ -518,6 +553,24 @@ final class VestenViewModel: ObservableObject {
             return lhs.id < rhs.id
         }
         setConversationMessages(convId, sorted)
+    }
+
+    private func applyDeliveredReceipt(convId: String, recipientId: String, deliveredAt: String) {
+        guard recipientId != userId, let deliveredDate = DateFormatting.parseIso(deliveredAt) else { return }
+        var list = messagesCache[convId] ?? []
+        guard !list.isEmpty else { return }
+        var changed = false
+        for idx in list.indices {
+            if list[idx].mine && !list[idx].deleted && (list[idx].deliveredAt ?? "").isEmpty,
+               let msgDate = DateFormatting.parseIso(list[idx].createdAt),
+               msgDate <= deliveredDate {
+                list[idx].deliveredAt = deliveredAt
+                changed = true
+            }
+        }
+        if changed {
+            setConversationMessages(convId, list)
+        }
     }
 
     private func appendOrUpdateMessage(convId: String, message: MessageView) {
@@ -555,6 +608,8 @@ final class VestenViewModel: ObservableObject {
         if switched {
             messages = messagesCache[conv.id] ?? []
         }
+        isSyncing = true
+        defer { isSyncing = false }
         do {
             let page = try await api.messages(conversationId: conv.id)
             let decoded = decodeMessages(page.messages, conv: conv)
@@ -610,6 +665,7 @@ final class VestenViewModel: ObservableObject {
             mediaName: p?.mediaName,
             mediaKind: p?.mediaKind,
             createdAt: m.createdAt,
+            deliveredAt: m.deliveredAt,
             editedAt: m.editedAt,
             deleted: m.deleted,
             reactions: reacts,
@@ -653,6 +709,9 @@ final class VestenViewModel: ObservableObject {
                 list[idx].sendState = .sent
                 if let serverCreated = serverMsg?.createdAt {
                     list[idx].createdAt = serverCreated
+                }
+                if let delivered = serverMsg?.deliveredAt {
+                    list[idx].deliveredAt = delivered
                 }
                 setConversationMessages(conv.id, list)
             }
@@ -1170,7 +1229,7 @@ final class VestenViewModel: ObservableObject {
     }
 
     func checkForUpdates() async {
-        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.7.0") {
+        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.7.1") {
             updateAvailable = info
             let key = "vesten_last_notified_update"
             if UserDefaults.standard.string(forKey: key) != ver {
@@ -1202,6 +1261,12 @@ final class VestenViewModel: ObservableObject {
                let readAt = payload["readAt"] as? String {
                 updateMemberReadAt(convId: cid, memberId: uid, readAt: readAt)
             }
+        case "conversation:delivered":
+            if let cid = payload["conversationId"] as? String,
+               let uid = payload["userId"] as? String,
+               let deliveredAt = payload["deliveredAt"] as? String {
+                applyDeliveredReceipt(convId: cid, recipientId: uid, deliveredAt: deliveredAt)
+            }
         case "message:new":
             if let cid = payload["conversationId"] as? String,
                let msgObj = payload["message"],
@@ -1219,6 +1284,7 @@ final class VestenViewModel: ObservableObject {
                 let inActive = activeConversationId == cid
                 updateConversationSummary(convId: cid, preview: preview, moveToTop: true, incrementUnread: fromOther && !inActive)
                 if fromOther {
+                    _ = try? await api.markDelivered(conversationId: cid)
                     if inActive {
                         if let readAt = try? await api.markRead(conversationId: cid) {
                             updateMemberReadAt(convId: cid, memberId: userId, readAt: readAt)
@@ -1306,6 +1372,19 @@ final class VestenViewModel: ObservableObject {
         }
     }
 
+    private func startSyncLoop() {
+        syncLoopTask?.cancel()
+        syncLoopTask = Task { [weak self] in
+            while let self, self.signedIn && !Task.isCancelled {
+                let baseSec = UInt64(min(15, max(2, self.refreshRateSec)))
+                let waitSec = self.wsConnected ? max(baseSec * 6, 18) : baseSec
+                try? await Task.sleep(nanoseconds: waitSec * 1_000_000_000)
+                if Task.isCancelled || !self.signedIn { break }
+                await self.refreshAll()
+            }
+        }
+    }
+
     private func startRealtime() {
         wsLoopTask?.cancel()
         wsLoopTask = Task { [weak self] in
@@ -1316,9 +1395,10 @@ final class VestenViewModel: ObservableObject {
                     let socket = URLSession.shared.webSocketTask(with: url)
                     self.wsTask = socket
                     socket.resume()
+                    self.wsConnected = true
                     let pingTask = Task {
                         while !Task.isCancelled {
-                            try? await Task.sleep(nanoseconds: 25_000_000_000)
+                            try? await Task.sleep(nanoseconds: 15_000_000_000)
                             if Task.isCancelled { break }
                             do {
                                 try await socket.send(.string("{\"type\":\"ping\"}"))
@@ -1337,8 +1417,9 @@ final class VestenViewModel: ObservableObject {
                         }
                     }
                     pingTask.cancel()
+                    self.wsConnected = false
                 }
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
     }
