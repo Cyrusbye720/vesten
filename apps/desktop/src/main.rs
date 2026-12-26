@@ -23,7 +23,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Size, Subscription, Task, Theme};
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use vesten_core::api::{ApiClient, DEFAULT_ORIGIN};
 use vesten_core::crypto::{
@@ -46,9 +46,9 @@ use ambient::AmbientScene;
 use i18n::{tr, Language, TextKey};
 use icons::Icon;
 use models::{
-    decode_handle, ConversationVm, FriendVm, InvitePreviewState, InvitesRes, MessageVm, MomentVm,
-    OptUpdate, PendingFile, PlanVm, ProfileTab, Route, SecuritySnapshot, Snapshot,
-    ThreadLoadResult,
+    compress_image_if_needed, decode_handle, try_decode_handle, ConversationVm, FriendVm,
+    InvitePreviewState, InvitesRes, MessageVm, MomentVm, OptUpdate, PendingFile, PlanVm,
+    ProfileTab, Route, SecuritySnapshot, Snapshot, ThreadLoadResult,
 };
 use updater::DESKTOP_VERSION;
 
@@ -56,6 +56,7 @@ const MARK_PNG: &[u8] = include_bytes!("../assets/mark.png");
 const ICON_256_PNG: &[u8] = include_bytes!("../assets/icon-256.png");
 
 pub fn main() -> iced::Result {
+    register_windows_aumid();
     let icon = load_window_icon();
     iced::application(VestenDesktop::new, VestenDesktop::update, VestenDesktop::view)
         .title(VestenDesktop::title)
@@ -245,13 +246,15 @@ enum Message {
     CheckUpdate,
     UpdateChecked(OptUpdate),
     InstallUpdate,
-    UpdateDownloaded(Result<String, String>),
+    UpdateDownloaded(Result<(String, bool), String>),
     DismissBanner,
     ToggleAutostart(bool),
     SwitchAccount(String),
     RemoveSavedAccount(String),
     OpenUrl(String),
     OpenMediaExternal(String, String, String),
+    SaveImage(String, String, String),
+    RetryMessage(String, MessageVm),
     PickAndSendSticker(String),
     SetDisappearTimer(String, u32),
     TogglePinMessage(String, Option<String>),
@@ -306,6 +309,12 @@ struct VestenDesktop {
     archived_moments: Vec<MomentVm>,
     avatar_handles: HashMap<String, iced_image::Handle>,
     media_handles: HashMap<String, iced_image::Handle>,
+    media_bytes: HashMap<String, Vec<u8>>,
+    media_failed: HashSet<String>,
+    media_uploading: usize,
+    is_offline: bool,
+    outbox: Vec<chat_cache::OutboxItem>,
+    flushing_outbox: bool,
     active_thread_id: Option<String>,
     msg_cache: HashMap<String, Vec<MessageVm>>,
     messages: Vec<MessageVm>,
@@ -400,12 +409,14 @@ impl VestenDesktop {
         theme::set_active_spec(&resolved);
         let mut snap = Snapshot::default();
         let mut msg_cache = HashMap::new();
+        let mut outbox = Vec::new();
         if let Some(meta) = &session {
             snap.user_id = meta.user_id.clone();
             snap.handle = meta.handle.clone();
             let cached = chat_cache::load_chat_cache(&meta.user_id);
             snap.conversations = cached.conversations;
             msg_cache = cached.messages;
+            outbox = cached.outbox;
         }
         let initial_task = if session.is_some() {
             Task::batch(vec![
@@ -456,6 +467,12 @@ impl VestenDesktop {
             archived_moments: Vec::new(),
             avatar_handles: HashMap::new(),
             media_handles: HashMap::new(),
+            media_bytes: HashMap::new(),
+            media_failed: HashSet::new(),
+            media_uploading: 0,
+            is_offline: false,
+            outbox,
+            flushing_outbox: false,
             active_thread_id: None,
             msg_cache,
             messages: Vec::new(),
@@ -618,9 +635,71 @@ impl VestenDesktop {
                 &chat_cache::ChatCacheData {
                     conversations: self.snap.conversations.clone(),
                     messages: self.msg_cache.clone(),
+                    outbox: self.outbox.clone(),
                 },
             );
         }
+    }
+
+    fn flush_outbox_task(&mut self) -> Task<Message> {
+        if self.flushing_outbox || self.outbox.is_empty() {
+            return Task::none();
+        }
+        let Some(meta) = self.session.clone() else {
+            return Task::none();
+        };
+        let Some(item) = self.outbox.first().cloned() else {
+            return Task::none();
+        };
+        let Some(conv) = self
+            .snap
+            .conversations
+            .iter()
+            .find(|c| c.id == item.conversation_id)
+            .cloned()
+        else {
+            return Task::none();
+        };
+        self.flushing_outbox = true;
+        let origin = self.origin.clone();
+        let ret_cb = item.conversation_id.clone();
+        let send_id = item.id.clone();
+        let send_id_cb = send_id.clone();
+        let body = item.text.clone();
+        let reply_to = item.reply_to_id.clone();
+        let my_id = self.snap.user_id.clone();
+        let my_handle = self.snap.handle.clone();
+        let fmap: HashMap<String, String> = self
+            .snap
+            .friends
+            .iter()
+            .map(|f| (f.id.clone(), f.handle.clone()))
+            .collect();
+        Task::perform(
+            async move {
+                let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
+                api.set_token(Some(meta.token));
+                let env = encrypt_text_message(&conv.key_b64, &body).map_err(|e| e.to_string())?;
+                let raw = api
+                    .send_message(
+                        &conv.id,
+                        &send_id,
+                        &env.ciphertext,
+                        &env.nonce,
+                        reply_to.as_deref(),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(ops::decode_single_message(
+                    raw,
+                    &conv.key_b64,
+                    &my_id,
+                    &my_handle,
+                    &fmap,
+                ))
+            },
+            move |res| Message::SendDone(ret_cb, send_id_cb.clone(), res),
+        )
     }
 
     fn check_update_task(origin: String) -> Task<Message> {
@@ -1400,6 +1479,7 @@ impl VestenDesktop {
             Message::Refreshed(res) => match res {
                 Ok(snap) => {
                     self.is_syncing = false;
+                    self.is_offline = false;
                     let unread_total: u32 = snap.conversations.iter().map(|c| c.unread).sum();
                     let mut got_alert = false;
                     if let Some(prev_chat) = self.last_unread_chat {
@@ -1505,17 +1585,23 @@ impl VestenDesktop {
                     }
                     self.snap = snap;
                     self.persist_chat_cache();
+                    let flush_task = self.flush_outbox_task();
                     if got_alert {
-                        return iced::window::latest().and_then(|id| {
-                            iced::window::request_user_attention(
-                                id,
-                                Some(iced::window::UserAttention::Informational),
-                            )
-                        });
+                        return Task::batch(vec![
+                            flush_task,
+                            iced::window::latest().and_then(|id| {
+                                iced::window::request_user_attention(
+                                    id,
+                                    Some(iced::window::UserAttention::Informational),
+                                )
+                            }),
+                        ]);
                     }
+                    return flush_task;
                 }
                 Err(e) => {
                     self.is_syncing = false;
+                    self.is_offline = true;
                     self.error = Some(e);
                 }
             },
@@ -1564,8 +1650,15 @@ impl VestenDesktop {
             Message::OpenThreadDone(cid, append_older, res) => {
                 if self.route == Route::Thread(cid.clone()) {
                     if let Ok(loaded) = res {
-                        for (mid, bytes) in &loaded.media {
-                            self.media_handles.insert(mid.clone(), decode_handle(bytes));
+                        self.is_offline = false;
+                        for (mid, bytes) in loaded.media {
+                            if let Some(handle) = try_decode_handle(&bytes) {
+                                self.media_failed.remove(&mid);
+                                self.media_handles.insert(mid.clone(), handle);
+                            } else {
+                                self.media_failed.insert(mid.clone());
+                            }
+                            self.media_bytes.insert(mid, bytes);
                         }
                         if append_older || self.messages_next_token.is_none() {
                             self.messages_next_token = loaded.next_token;
@@ -1579,11 +1672,13 @@ impl VestenDesktop {
                             let unread_total: u32 =
                                 self.snap.conversations.iter().map(|c| c.unread).sum();
                             self.last_unread_chat = Some(unread_total);
-                    tray::set_unread(unread_total);
+                            tray::set_unread(unread_total);
                         }
                         self.merge_messages(loaded.messages, append_older);
                         self.msg_cache.insert(cid.clone(), self.messages.clone());
                         self.persist_chat_cache();
+                    } else {
+                        self.is_offline = true;
                     }
                 }
             }
@@ -1805,10 +1900,16 @@ impl VestenDesktop {
                     reactions: Vec::new(),
                 };
                 if att.kind == "image" {
-                    self.media_handles
-                        .insert(temp_id.clone(), decode_handle(&att.bytes));
+                    if let Some(h) = try_decode_handle(&att.bytes) {
+                        self.media_failed.remove(&temp_id);
+                        self.media_handles.insert(temp_id.clone(), h);
+                    }
+                    self.media_bytes.insert(temp_id.clone(), att.bytes.clone());
                 }
+                self.media_uploading = self.media_uploading.saturating_add(1);
                 self.messages.push(optimistic);
+                self.msg_cache.insert(cid.clone(), self.messages.clone());
+                self.persist_chat_cache();
                 let origin = self.origin.clone();
                 let ret = cid.clone();
                 let ret_cb = cid.clone();
@@ -1823,10 +1924,15 @@ impl VestenDesktop {
                 let send_id = temp_id.clone();
                 return Task::perform(
                     async move {
+                        let (upload_bytes, upload_mime) = if att.kind == "image" {
+                            compress_image_if_needed(att.bytes, att.mime)
+                        } else {
+                            (att.bytes, att.mime)
+                        };
                         let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
                         api.set_token(Some(meta.token));
-                        let enc =
-                            encrypt_blob(&conv.key_b64, &att.bytes).map_err(|e| e.to_string())?;
+                        let enc = encrypt_blob(&conv.key_b64, &upload_bytes)
+                            .map_err(|e| e.to_string())?;
                         let mid = api
                             .upload_media(enc, Some(&ret))
                             .await
@@ -1836,9 +1942,9 @@ impl VestenDesktop {
                             "",
                             &mid,
                             &att.name,
-                            &att.mime,
+                            &upload_mime,
                             &att.kind,
-                            att.bytes.len() as u64,
+                            upload_bytes.len() as u64,
                         )
                         .map_err(|e| e.to_string())?;
                         let raw = api
@@ -1902,9 +2008,11 @@ impl VestenDesktop {
                     reactions: Vec::new(),
                 };
                 self.messages.push(optimistic);
+                self.msg_cache.insert(cid.clone(), self.messages.clone());
                 if let Some(c) = self.snap.conversations.iter_mut().find(|c| c.id == *cid) {
                     c.preview = body.clone();
                 }
+                self.persist_chat_cache();
                 let origin = self.origin.clone();
                 let ret = cid.clone();
                 let ret_cb = cid.clone();
@@ -1944,36 +2052,135 @@ impl VestenDesktop {
                     move |res| Message::SendDone(ret_cb, msg_id.clone(), res),
                 );
             }
-            Message::SendDone(cid, temp_id, res) => match res {
-                Ok(server_msg) => {
-                    if let Some(real_mid) = server_msg.media_id.clone() {
-                        if let Some(handle) = self.media_handles.get(&temp_id).cloned() {
-                            self.media_handles.insert(real_mid, handle);
+            Message::RetryMessage(cid, msg) => {
+                if msg.kind != "text" || msg.text.trim().is_empty() {
+                    return Task::none();
+                }
+                let Some(conv) = self.snap.conversations.iter().find(|c| c.id == cid).cloned() else {
+                    return Task::none();
+                };
+                let Some(meta) = self.session.clone() else {
+                    return Task::none();
+                };
+                let send_id = msg.id.clone();
+                let send_id_cb = send_id.clone();
+                let body = msg.text.clone();
+                let reply_to = msg.reply_to_id.clone();
+                if let Some(existing) = self.messages.iter_mut().find(|m| m.id == send_id) {
+                    existing.pending = true;
+                    existing.failed = false;
+                }
+                self.msg_cache.insert(cid.clone(), self.messages.clone());
+                self.persist_chat_cache();
+                let origin = self.origin.clone();
+                let ret = cid.clone();
+                let ret_cb = cid.clone();
+                let my_id = self.snap.user_id.clone();
+                let my_handle = self.snap.handle.clone();
+                let fmap: HashMap<String, String> = self
+                    .snap
+                    .friends
+                    .iter()
+                    .map(|f| (f.id.clone(), f.handle.clone()))
+                    .collect();
+                return Task::perform(
+                    async move {
+                        let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
+                        api.set_token(Some(meta.token));
+                        let env = encrypt_text_message(&conv.key_b64, &body)
+                            .map_err(|e| e.to_string())?;
+                        let raw = api
+                            .send_message(
+                                &ret,
+                                &send_id,
+                                &env.ciphertext,
+                                &env.nonce,
+                                reply_to.as_deref(),
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Ok(ops::decode_single_message(
+                            raw,
+                            &conv.key_b64,
+                            &my_id,
+                            &my_handle,
+                            &fmap,
+                        ))
+                    },
+                    move |res| Message::SendDone(ret_cb, send_id_cb.clone(), res),
+                );
+            }
+            Message::SendDone(cid, temp_id, res) => {
+                self.flushing_outbox = false;
+                let was_media = self
+                    .messages
+                    .iter()
+                    .find(|m| m.id == temp_id)
+                    .map(|m| m.kind == "media")
+                    .unwrap_or(false);
+                if was_media {
+                    self.media_uploading = self.media_uploading.saturating_sub(1);
+                }
+                match res {
+                    Ok(server_msg) => {
+                        self.is_offline = false;
+                        self.outbox.retain(|item| item.id != temp_id && item.id != server_msg.id);
+                        if let Some(real_mid) = server_msg.media_id.clone() {
+                            if let Some(handle) = self.media_handles.get(&temp_id).cloned() {
+                                self.media_handles.insert(real_mid.clone(), handle);
+                            }
+                            if let Some(bytes) = self.media_bytes.get(&temp_id).cloned() {
+                                self.media_bytes.insert(real_mid, bytes);
+                            }
                         }
-                    }
-                    if self.active_thread_id.as_deref() == Some(cid.as_str()) {
-                        if let Some(existing) = self
-                            .messages
+                        let mut updated = self.msg_cache.get(&cid).cloned().unwrap_or_else(|| self.messages.clone());
+                        if let Some(existing) = updated
                             .iter_mut()
                             .find(|m| m.id == temp_id || m.id == server_msg.id)
                         {
-                            *existing = server_msg;
+                            *existing = server_msg.clone();
                         } else {
-                            self.messages.push(server_msg);
+                            updated.push(server_msg.clone());
                         }
-                        self.sort_messages();
+                        self.msg_cache.insert(cid.clone(), updated.clone());
+                        if self.active_thread_id.as_deref() == Some(cid.as_str()) {
+                            self.messages = updated;
+                            self.sort_messages();
+                        }
+                        self.persist_chat_cache();
+                        return self.flush_outbox_task();
+                    }
+                    Err(e) => {
+                        self.is_offline = true;
+                        let mut failed_text: Option<(String, Option<String>, String)> = None;
+                        if let Some(existing) = self.messages.iter_mut().find(|m| m.id == temp_id) {
+                            existing.pending = false;
+                            existing.failed = true;
+                            if existing.kind == "text" && !existing.text.trim().is_empty() {
+                                failed_text = Some((
+                                    existing.text.clone(),
+                                    existing.reply_to_id.clone(),
+                                    existing.created_at.clone(),
+                                ));
+                            }
+                        }
+                        if let Some((txt, reply_to_id, created_at)) = failed_text {
+                            if !self.outbox.iter().any(|x| x.id == temp_id) {
+                                self.outbox.push(chat_cache::OutboxItem {
+                                    id: temp_id.clone(),
+                                    conversation_id: cid.clone(),
+                                    text: txt,
+                                    reply_to_id,
+                                    created_at,
+                                });
+                            }
+                        }
                         self.msg_cache.insert(cid, self.messages.clone());
                         self.persist_chat_cache();
+                        self.error = Some(e);
                     }
                 }
-                Err(e) => {
-                    if let Some(existing) = self.messages.iter_mut().find(|m| m.id == temp_id) {
-                        existing.pending = false;
-                        existing.failed = true;
-                    }
-                    self.error = Some(e);
-                }
-            },
+            }
             Message::FriendHandleInput(v) => self.friend_input = v,
             Message::AddFriend => {
                 let handle = self
@@ -2710,7 +2917,7 @@ impl VestenDesktop {
                                 .await
                                 .map_err(|e| e.to_string())?;
                         } else {
-                            let env = encrypt_warm_emoji(&moment.post_key_b64, "â™¥")
+                            let env = encrypt_warm_emoji(&moment.post_key_b64, "♥")
                                 .map_err(|e| e.to_string())?;
                             api.warm_moment(&moment.id, &env.ciphertext, &env.nonce)
                                 .await
@@ -3026,6 +3233,44 @@ impl VestenDesktop {
                 if url.starts_with("https://") || url.starts_with("http://") {
                     let _ = open::that(url);
                 }
+            }
+            Message::SaveImage(cid, mid, name) => {
+                let Some(meta) = self.session.clone() else {
+                    return Task::none();
+                };
+                let conv_opt = self.snap.conversations.iter().find(|c| c.id == cid).cloned();
+                let cached_bytes = self.media_bytes.get(&mid).cloned();
+                let origin = self.origin.clone();
+                let safe_name = std::path::Path::new(&name)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("vesten-photo.jpg")
+                    .to_string();
+                return Task::perform(
+                    async move {
+                        let bytes = if let Some(raw) = cached_bytes {
+                            raw
+                        } else {
+                            let conv = conv_opt.ok_or_else(|| "Conversation unavailable.".to_string())?;
+                            let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
+                            api.set_token(Some(meta.token));
+                            let enc = api.download_media(&mid).await.map_err(|e| e.to_string())?;
+                            vesten_core::crypto::decrypt_blob(&conv.key_b64, &enc)
+                                .map_err(|e| e.to_string())?
+                        };
+                        let mut dialog = rfd::AsyncFileDialog::new().set_file_name(&safe_name);
+                        if let Some(pics) = dirs::picture_dir() {
+                            dialog = dialog.set_directory(pics);
+                        }
+                        let Some(dest) = dialog.save_file().await else {
+                            return Ok(String::new());
+                        };
+                        std::fs::write(dest.path(), &bytes).map_err(|e| e.to_string())?;
+                        Ok(format!("Saved {safe_name}."))
+                    },
+                    Message::ActionDone,
+                );
             }
             Message::OpenMediaExternal(cid, mid, name) => {
                 let Some(meta) = self.session.clone() else {
@@ -3696,8 +3941,14 @@ impl VestenDesktop {
                         self.notice = Some("Downloading update...".to_string());
                         return Task::perform(
                             async move {
-                                let path = updater::download_and_verify_update(name, url, size).await?;
-                                Ok(format!("Update ready at {}", path.display()))
+                                let (path, should_exit) =
+                                    updater::download_and_verify_update(name, url, size).await?;
+                                let msg = if should_exit {
+                                    "Installing update and restarting Vesten...".to_string()
+                                } else {
+                                    format!("Update ready at {}", path.display())
+                                };
+                                Ok((msg, should_exit))
                             },
                             Message::UpdateDownloaded,
                         );
@@ -3709,7 +3960,12 @@ impl VestenDesktop {
             Message::UpdateDownloaded(res) => {
                 self.update_downloading = false;
                 match res {
-                    Ok(msg) => self.notice = Some(msg),
+                    Ok((msg, should_exit)) => {
+                        self.notice = Some(msg);
+                        if should_exit {
+                            return iced::exit();
+                        }
+                    }
                     Err(e) => self.error = Some(e),
                 }
             }
@@ -4088,7 +4344,14 @@ impl VestenDesktop {
         }
         if let Some(mid) = &self.viewing_image_id {
             if let Some(handle) = self.media_handles.get(mid) {
-                layers = layers.push(self.view_image_lightbox(handle.clone()));
+                let cid = self.active_thread_id.clone().unwrap_or_default();
+                let file_name = self
+                    .messages
+                    .iter()
+                    .find(|m| m.media_id.as_deref() == Some(mid.as_str()))
+                    .and_then(|m| m.media_name.clone())
+                    .unwrap_or_else(|| "vesten-photo.jpg".to_string());
+                layers = layers.push(self.view_image_lightbox(cid, mid.clone(), file_name, handle.clone()));
             }
         }
         if self.ember_composer_open {
@@ -4518,16 +4781,35 @@ impl VestenDesktop {
             .into()
     }
 
-    fn view_image_lightbox<'a>(&'a self, handle: iced_image::Handle) -> Element<'a, Message> {
+    fn view_image_lightbox<'a>(
+        &'a self,
+        cid: String,
+        mid: String,
+        file_name: String,
+        handle: iced_image::Handle,
+    ) -> Element<'a, Message> {
         container(
             column![
                 row![
                     Space::new().width(Length::Fill),
+                    button(
+                        row![
+                            icons::render(Icon::Download, 16.0, Color::WHITE),
+                            text("Save").size(13).color(Color::WHITE),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::SaveImage(cid, mid, file_name))
+                    .style(theme::soft_button)
+                    .padding([8, 14]),
                     button(icons::render(Icon::Close, 22.0, Color::WHITE))
                         .on_press(Message::CloseImageViewer)
                         .style(theme::ghost_button)
                         .padding(10),
                 ]
+                .spacing(8)
+                .align_y(Alignment::Center)
                 .width(Length::Fill),
                 container(
                     iced_image(handle)
@@ -5677,6 +5959,7 @@ impl VestenDesktop {
             }
             if let Some(mid) = &m.media_id {
                 let kind_str = m.media_kind.as_deref().unwrap_or("file");
+                let name_val = m.media_name.clone().unwrap_or_else(|| "vesten-photo.jpg".to_string());
                 if kind_str == "sticker" {
                     if let Some(h) = self.media_handles.get(mid) {
                         inner = inner.push(
@@ -5684,6 +5967,12 @@ impl VestenDesktop {
                                 .width(Length::Fixed(140.0))
                                 .height(Length::Fixed(140.0))
                                 .content_fit(iced::ContentFit::Contain),
+                        );
+                    } else {
+                        inner = inner.push(
+                            container(text("Buffering sticker...").size(12).color(theme::muted()))
+                                .padding([24, 18])
+                                .style(theme::surface_card),
                         );
                     }
                 } else if let Some(h) = self.media_handles.get(mid) {
@@ -5699,8 +5988,72 @@ impl VestenDesktop {
                         .padding(0)
                         .style(theme::ghost_button),
                     );
+                    if m.pending {
+                        inner = inner.push(
+                            row![
+                                icons::render(Icon::Refresh, 12.0, theme::accent()),
+                                text("Encrypting & uploading photo...").size(11).color(theme::muted()),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                        );
+                    } else {
+                        inner = inner.push(
+                            row![
+                                button(
+                                    row![
+                                        icons::render(Icon::Download, 12.0, theme::ink()),
+                                        text("Save").size(11).color(theme::ink()),
+                                    ]
+                                    .spacing(4)
+                                    .align_y(Alignment::Center),
+                                )
+                                .on_press(Message::SaveImage(cid.to_string(), mid.clone(), name_val.clone()))
+                                .style(theme::soft_button)
+                                .padding([4, 8]),
+                            ]
+                            .spacing(6),
+                        );
+                    }
+                } else if self.media_failed.contains(mid) {
+                    inner = inner.push(
+                        container(
+                            column![
+                                text("Image preview unavailable").size(12).color(theme::ink()),
+                                row![
+                                    button(text("Open").size(11).color(theme::accent()))
+                                        .on_press(Message::OpenMediaExternal(cid.to_string(), mid.clone(), name_val.clone()))
+                                        .style(theme::soft_button)
+                                        .padding([4, 10]),
+                                    button(text("Save").size(11).color(theme::ink()))
+                                        .on_press(Message::SaveImage(cid.to_string(), mid.clone(), name_val.clone()))
+                                        .style(theme::soft_button)
+                                        .padding([4, 10]),
+                                ]
+                                .spacing(6),
+                            ]
+                            .spacing(6),
+                        )
+                        .padding([12, 14])
+                        .style(theme::surface_card),
+                    );
+                } else if kind_str == "image" {
+                    inner = inner.push(
+                        container(
+                            row![
+                                icons::render(Icon::Refresh, 14.0, theme::accent()),
+                                text(if m.pending { "Encrypting & uploading photo..." } else { "Buffering photo..." })
+                                    .size(12)
+                                    .color(theme::muted()),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        )
+                        .width(Length::Fixed(240.0))
+                        .padding([28, 16])
+                        .style(theme::surface_card),
+                    );
                 } else {
-                    let name_val = m.media_name.clone().unwrap_or_else(|| "attachment".to_string());
                     let label = if kind_str == "video" {
                         format!("Play video: {name_val}")
                     } else if kind_str == "voice" {
@@ -5798,14 +6151,14 @@ impl VestenDesktop {
                             .padding([2, 5]),
                     )
                     .push(
-                        button(text("â™¥").size(11))
-                            .on_press(Message::ToggleReaction(m.clone(), "â™¥".to_string()))
+                        button(text("♥").size(11))
+                            .on_press(Message::ToggleReaction(m.clone(), "♥".to_string()))
                             .style(theme::ghost_button)
                             .padding([2, 5]),
                     )
                     .push(
-                        button(text("ðŸ‘").size(11))
-                            .on_press(Message::ToggleReaction(m.clone(), "ðŸ‘".to_string()))
+                        button(text("👍").size(11))
+                            .on_press(Message::ToggleReaction(m.clone(), "👍".to_string()))
                             .style(theme::ghost_button)
                             .padding([2, 5]),
                     );
@@ -5889,7 +6242,16 @@ impl VestenDesktop {
                 let is_delivered = !is_seen && m.delivered_at.is_some();
                 let seen_blue = Color::from_rgb8(92, 214, 255);
                 let receipt = if m.failed {
-                    row![text(self.t(TextKey::Failed)).size(11).color(theme::danger())]
+                    row![
+                        icons::render(Icon::Clock, 11.0, theme::danger()),
+                        text("Queued offline").size(11).color(theme::danger()),
+                        button(text("Retry").size(11).color(theme::accent()))
+                            .on_press(Message::RetryMessage(cid.to_string(), m.clone()))
+                            .style(theme::ghost_button)
+                            .padding([1, 6]),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
                 } else if m.pending {
                     let mut r = row![icons::render(Icon::Star, 11.0, theme::muted())]
                         .spacing(3)
@@ -6052,6 +6414,37 @@ impl VestenDesktop {
                     .align_y(Alignment::Center),
                 )
                 .padding([8, 16])
+                .style(theme::elevated_card),
+            );
+        }
+
+        if self.is_offline || self.media_uploading > 0 {
+            let status_copy = if self.media_uploading > 0 {
+                if self.media_uploading == 1 {
+                    "Encrypting & uploading photo...".to_string()
+                } else {
+                    format!("Uploading {} items...", self.media_uploading)
+                }
+            } else if !self.outbox.is_empty() {
+                format!("Offline. {} queued message(s) will send when reconnected.", self.outbox.len())
+            } else {
+                "Offline. Showing cached messages.".to_string()
+            };
+            bottom = bottom.push(
+                container(
+                    row![
+                        icons::render(
+                            if self.media_uploading > 0 { Icon::Refresh } else { Icon::Clock },
+                            13.0,
+                            theme::accent(),
+                        ),
+                        text(status_copy).size(12).color(theme::muted()),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 16])
+                .width(Length::Fill)
                 .style(theme::elevated_card),
             );
         }
@@ -8321,15 +8714,59 @@ impl VestenDesktop {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn register_windows_aumid() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    let icon_path = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("vesten.ico")))
+        .filter(|p| p.exists())
+        .or_else(|| {
+            let dir = dirs::data_local_dir()?.join("Vesten");
+            std::fs::create_dir_all(&dir).ok()?;
+            let path = dir.join("vesten-notif.png");
+            std::fs::write(&path, ICON_256_PNG).ok()?;
+            Some(path)
+        });
+    let key = r"HKCU\Software\Classes\AppUserModelId\tech.vesten.desktop";
+    let _ = Command::new("reg")
+        .args(["add", key, "/v", "DisplayName", "/t", "REG_SZ", "/d", "Vesten", "/f"])
+        .creation_flags(0x08000000)
+        .status();
+    if let Some(path) = icon_path {
+        let icon_str = path.to_string_lossy().to_string();
+        let _ = Command::new("reg")
+            .args(["add", key, "/v", "IconUri", "/t", "REG_SZ", "/d", &icon_str, "/f"])
+            .creation_flags(0x08000000)
+            .status();
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn register_windows_aumid() {}
+
 fn send_desktop_notification(summary: &str, body: &str) {
     let summary = summary.to_string();
     let body = body.to_string();
     let _ = std::thread::spawn(move || {
-        let _ = notify_rust::Notification::new()
-            .appname("Vesten")
-            .summary(&summary)
-            .body(&body)
-            .show();
+        #[cfg(target_os = "windows")]
+        {
+            let _ = notify_rust::Notification::new()
+                .app_id("tech.vesten.desktop")
+                .appname("Vesten")
+                .summary(&summary)
+                .body(&body)
+                .show();
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = notify_rust::Notification::new()
+                .appname("Vesten")
+                .summary(&summary)
+                .body(&body)
+                .show();
+        }
     });
 }
 

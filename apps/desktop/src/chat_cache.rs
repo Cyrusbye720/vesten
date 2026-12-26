@@ -7,12 +7,24 @@ use crate::models::{ConversationVm, MessageVm};
 
 const MAX_MESSAGES_PER_THREAD: usize = 120;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutboxItem {
+    pub id: String,
+    pub conversation_id: String,
+    pub text: String,
+    #[serde(default)]
+    pub reply_to_id: Option<String>,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ChatCacheData {
     #[serde(default)]
     pub conversations: Vec<ConversationVm>,
     #[serde(default)]
     pub messages: HashMap<String, Vec<MessageVm>>,
+    #[serde(default)]
+    pub outbox: Vec<OutboxItem>,
 }
 
 fn cache_dir() -> Option<PathBuf> {

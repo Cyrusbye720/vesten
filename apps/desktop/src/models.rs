@@ -240,8 +240,47 @@ pub enum InvitePreviewState {
     },
 }
 
+pub fn try_decode_handle(bytes: &[u8]) -> Option<iced_image::Handle> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let decoded = image::load_from_memory(bytes).ok()?;
+    let sized = if decoded.width() > 1600 || decoded.height() > 1600 {
+        decoded.resize(1600, 1600, image::imageops::FilterType::Triangle)
+    } else {
+        decoded
+    };
+    let rgba = sized.into_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some(iced_image::Handle::from_rgba(w, h, rgba.into_raw()))
+}
+
 pub fn decode_handle(bytes: &[u8]) -> iced_image::Handle {
-    iced_image::Handle::from_bytes(bytes.to_vec())
+    try_decode_handle(bytes).unwrap_or_else(|| iced_image::Handle::from_bytes(bytes.to_vec()))
+}
+
+pub fn compress_image_if_needed(bytes: Vec<u8>, mime: String) -> (Vec<u8>, String) {
+    if mime.eq_ignore_ascii_case("image/gif") || bytes.len() <= 450 * 1024 {
+        return (bytes, mime);
+    }
+    let Ok(decoded) = image::load_from_memory(&bytes) else {
+        return (bytes, mime);
+    };
+    let sized = if decoded.width() > 1600 || decoded.height() > 1600 {
+        decoded.resize(1600, 1600, image::imageops::FilterType::Triangle)
+    } else {
+        decoded
+    };
+    let rgb = sized.into_rgb8();
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82);
+    if encoder.encode_image(&rgb).is_ok() && !out.is_empty() && out.len() < bytes.len() {
+        return (out, "image/jpeg".to_string());
+    }
+    (bytes, mime)
 }
 
 pub type OptUpdate = Result<Option<UpdateInfo>, String>;

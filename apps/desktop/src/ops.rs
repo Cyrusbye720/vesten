@@ -475,20 +475,30 @@ pub async fn load_thread_messages(
         .await
         .map_err(|e| e.to_string())?;
     let mut messages = Vec::new();
-    let mut media = Vec::new();
+    let mut media_ids = Vec::new();
     for m in page.messages {
         let vm = decode_single_message(m, &conv_key, &my_id, &my_handle, &fmap);
         if let Some(mid) = &vm.media_id {
-            if vm.media_kind.as_deref() == Some("image") {
-                if let Ok(enc) = download_media_cached(&api, mid).await {
-                    if let Ok(plain) = decrypt_blob(&conv_key, &enc) {
-                        media.push((mid.clone(), plain));
-                    }
-                }
+            if matches!(vm.media_kind.as_deref(), Some("image") | Some("sticker")) {
+                media_ids.push(mid.clone());
             }
         }
         messages.push(vm);
     }
+    let media_futs = media_ids.into_iter().map(|mid| {
+        let api_ref = api.clone();
+        let key_ref = conv_key.clone();
+        async move {
+            let enc = download_media_cached(&api_ref, &mid).await.ok()?;
+            let plain = decrypt_blob(&key_ref, &enc).ok()?;
+            Some((mid, plain))
+        }
+    });
+    let media: Vec<(String, Vec<u8>)> = futures_util::future::join_all(media_futs)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
     let marked_read_at = if page_token.is_none() {
         api.mark_read(&conv_id)
             .await

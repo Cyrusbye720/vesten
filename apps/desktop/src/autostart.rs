@@ -3,6 +3,7 @@ use std::path::PathBuf;
 pub fn is_enabled() -> bool {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
         let out = Command::new("reg")
             .args([
@@ -11,6 +12,7 @@ pub fn is_enabled() -> bool {
                 "/v",
                 "Vesten",
             ])
+            .creation_flags(0x08000000)
             .output();
         return matches!(out, Ok(o) if o.status.success());
     }
@@ -34,6 +36,7 @@ pub fn set_enabled(enable: bool) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
         if enable {
             let status = Command::new("reg")
@@ -48,6 +51,7 @@ pub fn set_enabled(enable: bool) -> Result<(), String> {
                     &format!("\"{exe_str}\""),
                     "/f",
                 ])
+                .creation_flags(0x08000000)
                 .status()
                 .map_err(|e| e.to_string())?;
             if !status.success() {
@@ -62,6 +66,7 @@ pub fn set_enabled(enable: bool) -> Result<(), String> {
                     "Vesten",
                     "/f",
                 ])
+                .creation_flags(0x08000000)
                 .status();
         }
         return Ok(());
