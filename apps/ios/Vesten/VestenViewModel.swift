@@ -86,6 +86,10 @@ final class VestenViewModel: ObservableObject {
                 userId = KeychainStore.load(key: "user_id") ?? ""
                 handle = KeychainStore.load(key: "handle") ?? ""
                 if let cached = ChatCacheStore.load(userId: userId) {
+                    if let name = cached.displayName, !name.isEmpty { displayName = name }
+                    if let cachedBio = cached.bio { bio = cachedBio }
+                    if let cachedStatus = cached.statusText { statusText = cachedStatus }
+                    if let cachedFriends = cached.friends { friends = cachedFriends }
                     conversations = cached.conversations
                     messagesCache = cached.messagesByConversation
                     recomputeUnreadChats()
@@ -157,7 +161,15 @@ final class VestenViewModel: ObservableObject {
 
     private func persistChatCache() {
         guard !userId.isEmpty else { return }
-        ChatCacheStore.save(userId: userId, conversations: conversations, messagesCache: messagesCache)
+        ChatCacheStore.save(
+            userId: userId,
+            displayName: displayName,
+            bio: bio,
+            statusText: statusText,
+            friends: friends,
+            conversations: conversations,
+            messagesCache: messagesCache
+        )
     }
 
     func signIn(handleInput: String, password: String) async {
@@ -1269,7 +1281,7 @@ final class VestenViewModel: ObservableObject {
     }
 
     func checkForUpdates() async {
-        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.7.3") {
+        if let info = try? await api.latestUpdate(), let ver = info.version, vestenIsNewerVersion(candidate: ver, current: "0.7.4") {
             updateAvailable = info
             let key = "vesten_last_notified_update"
             if UserDefaults.standard.string(forKey: key) != ver {

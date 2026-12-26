@@ -115,7 +115,27 @@ data class CachedOutboxItem(
 )
 
 @Serializable
+data class CachedFriend(
+    val id: String,
+    val handle: String,
+    val displayName: String,
+    val bio: String = "",
+    val status: String = "",
+    val pubBox: String,
+    val pubSign: String,
+    val online: Boolean = false,
+    val lastSeenAt: String? = null,
+    val innerCircle: Boolean = false,
+    val avatarMediaId: String? = null,
+    val profileKeyB64: String? = null,
+)
+
+@Serializable
 data class ChatCachePayload(
+    val displayName: String = "",
+    val bio: String = "",
+    val status: String = "",
+    val friends: List<CachedFriend> = emptyList(),
     val conversations: List<CachedConversation> = emptyList(),
     val messagesByConv: Map<String, List<CachedMessage>> = emptyMap(),
     val moments: List<CachedMoment> = emptyList(),
@@ -150,6 +170,22 @@ class ChatCache(context: Context) {
         return Triple(convs, msgs, moments)
     }
 
+    fun loadProfile(userId: String): Triple<String, String, String>? {
+        if (userId.isBlank()) return null
+        val file = userFile(userId)
+        if (!file.exists()) return null
+        val payload = runCatching { json.decodeFromString<ChatCachePayload>(file.readText()) }.getOrNull() ?: return null
+        return Triple(payload.displayName, payload.bio, payload.status)
+    }
+
+    fun loadFriends(userId: String): List<FriendView> {
+        if (userId.isBlank()) return emptyList()
+        val file = userFile(userId)
+        if (!file.exists()) return emptyList()
+        val payload = runCatching { json.decodeFromString<ChatCachePayload>(file.readText()) }.getOrNull() ?: return emptyList()
+        return payload.friends.map { it.toView() }
+    }
+
     fun loadOutbox(userId: String): List<CachedOutboxItem> {
         if (userId.isBlank()) return emptyList()
         val file = userFile(userId)
@@ -165,6 +201,10 @@ class ChatCache(context: Context) {
         messagesByConv: Map<String, List<MessageView>>,
         moments: List<MomentView> = emptyList(),
         outbox: List<CachedOutboxItem> = emptyList(),
+        displayName: String = "",
+        bio: String = "",
+        status: String = "",
+        friends: List<FriendView> = emptyList(),
     ) {
         if (userId.isBlank()) return
         runCatching {
@@ -173,6 +213,10 @@ class ChatCache(context: Context) {
                 list.takeLast(maxMessagesPerConversation).map { it.toCached() }
             }
             val payload = ChatCachePayload(
+                displayName = displayName,
+                bio = bio,
+                status = status,
+                friends = friends.map { it.toCached() },
                 conversations = conversations.map { it.toCached() },
                 messagesByConv = trimmedMessages,
                 moments = moments.take(maxMoments).map { it.toCached() },
@@ -195,6 +239,36 @@ class ChatCache(context: Context) {
     fun clearAll() {
         runCatching { rootDir.deleteRecursively() }
     }
+
+    private fun FriendView.toCached(): CachedFriend = CachedFriend(
+        id = id,
+        handle = handle,
+        displayName = displayName,
+        bio = bio,
+        status = status,
+        pubBox = pubBox,
+        pubSign = pubSign,
+        online = online,
+        lastSeenAt = lastSeenAt,
+        innerCircle = innerCircle,
+        avatarMediaId = avatarMediaId,
+        profileKeyB64 = profileKeyB64,
+    )
+
+    private fun CachedFriend.toView(): FriendView = FriendView(
+        id = id,
+        handle = handle,
+        displayName = displayName,
+        bio = bio,
+        status = status,
+        pubBox = pubBox,
+        pubSign = pubSign,
+        online = online,
+        lastSeenAt = lastSeenAt,
+        innerCircle = innerCircle,
+        avatarMediaId = avatarMediaId,
+        profileKeyB64 = profileKeyB64,
+    )
 
     private fun ConversationView.toCached(): CachedConversation = CachedConversation(
         id = id,

@@ -229,16 +229,23 @@ class VestenViewModel : ViewModel() {
             ring = savedRing
             val savedUid = secureStore.userId.orEmpty()
             val (cachedConvs, cachedMsgs, cachedMoments) = cache.loadAll(savedUid)
+            val cachedProfile = cache.loadProfile(savedUid)
+            val cachedFriends = cache.loadFriends(savedUid)
             messagesByConv.clear()
             messagesByConv.putAll(cachedMsgs)
             outbox.clear()
             outbox.addAll(cache.loadOutbox(savedUid))
             val hasPin = secureStore.hasPin()
+            val savedHandle = secureStore.handle.orEmpty()
             _state.value = _state.value.copy(
                 initialized = true,
                 signedIn = true,
                 userId = savedUid,
-                handle = secureStore.handle.orEmpty(),
+                handle = savedHandle,
+                displayName = cachedProfile?.first?.ifBlank { savedHandle } ?: savedHandle,
+                bio = cachedProfile?.second.orEmpty(),
+                status = cachedProfile?.third.orEmpty(),
+                friends = cachedFriends,
                 conversations = cachedConvs,
                 moments = cachedMoments,
                 unreadChats = cachedConvs.sumOf { it.unread },
@@ -808,7 +815,15 @@ class VestenViewModel : ViewModel() {
                         store?.cachedUnreadCount = result.convViews.sumOf { it.unread }
                         VestenWidgetProvider.updateAll(ctx)
                     }
-                    persistChatCache(result.me.id, result.convViews, result.momentViews)
+                    persistChatCache(
+                        userId = result.me.id,
+                        conversations = result.convViews,
+                        moments = result.momentViews,
+                        displayName = result.myProfile?.displayName?.ifBlank { result.me.handle } ?: result.me.handle,
+                        bio = result.myProfile?.bio.orEmpty(),
+                        status = result.myProfile?.status.orEmpty(),
+                        friends = result.friendViews,
+                    )
                     flushOutbox()
                     result.me.avatarMediaId?.let { mid -> fetchMediaBlob(mid, currentRing.profileKey, isAvatar = true, ownerId = result.me.id) }
                     result.friendViews.forEach { f ->
@@ -1044,13 +1059,17 @@ class VestenViewModel : ViewModel() {
         userId: String = _state.value.userId,
         conversations: List<ConversationView> = _state.value.conversations,
         moments: List<MomentView> = _state.value.moments,
+        displayName: String = _state.value.displayName,
+        bio: String = _state.value.bio,
+        status: String = _state.value.status,
+        friends: List<FriendView> = _state.value.friends,
     ) {
         if (userId.isBlank()) return
         val snapshot = messagesByConv.toMap()
         val outboxSnapshot = outbox.toList()
         val cacheRef = chatCache ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            cacheRef.save(userId, conversations, snapshot, moments, outboxSnapshot)
+            cacheRef.save(userId, conversations, snapshot, moments, outboxSnapshot, displayName, bio, status, friends)
         }
     }
 

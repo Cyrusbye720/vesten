@@ -294,7 +294,7 @@ struct UserTarget: Identifiable, Hashable {
     }
 }
 
-struct FriendView: Identifiable {
+struct FriendView: Identifiable, Codable {
     let id: String
     let handle: String
     let displayName: String

@@ -1,6 +1,10 @@
 import Foundation
 
 struct ChatDiskSnapshot: Codable {
+    var displayName: String?
+    var bio: String?
+    var statusText: String?
+    var friends: [FriendView]?
     let conversations: [ConversationView]
     let messagesByConversation: [String: [MessageView]]
 }
@@ -31,7 +35,15 @@ enum ChatCacheStore {
         return try? JSONDecoder().decode(ChatDiskSnapshot.self, from: data)
     }
 
-    static func save(userId: String, conversations: [ConversationView], messagesCache: [String: [MessageView]]) {
+    static func save(
+        userId: String,
+        displayName: String = "",
+        bio: String = "",
+        statusText: String = "",
+        friends: [FriendView] = [],
+        conversations: [ConversationView],
+        messagesCache: [String: [MessageView]]
+    ) {
         guard let dir = cacheDirectory(for: userId),
               let url = snapshotURL(for: userId) else {
             return
@@ -44,7 +56,14 @@ enum ChatCacheStore {
                 trimmed[convId] = list
             }
         }
-        let snapshot = ChatDiskSnapshot(conversations: conversations, messagesByConversation: trimmed)
+        let snapshot = ChatDiskSnapshot(
+            displayName: displayName,
+            bio: bio,
+            statusText: statusText,
+            friends: friends,
+            conversations: conversations,
+            messagesByConversation: trimmed
+        )
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         let fm = FileManager.default
         if !fm.fileExists(atPath: dir.path) {
