@@ -20,6 +20,8 @@ pub struct RealtimeEvent {
     pub online: Option<bool>,
     #[serde(rename = "readAt", default)]
     pub read_at: Option<String>,
+    #[serde(rename = "deliveredAt", default)]
+    pub delivered_at: Option<String>,
 }
 
 pub fn build_ws_url(origin: &str, ticket: &str) -> String {
@@ -45,7 +47,7 @@ pub async fn run_ws_session(
         .map_err(|e| VestenError::Network(e.to_string()))?;
     let (mut write, mut read) = stream.split();
     let ping = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(25));
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
         loop {
             interval.tick().await;
             if write
@@ -91,5 +93,23 @@ mod tests {
         assert_eq!(event.conversation_id.as_deref(), Some("c1"));
         assert_eq!(event.user_id.as_deref(), Some("u1"));
         assert_eq!(event.read_at.as_deref(), Some("2026-12-25T08:00:00.000Z"));
+    }
+
+    #[test]
+    fn realtime_event_deserializes_conversation_delivered() {
+        let raw = r#"{
+            "type": "conversation:delivered",
+            "conversationId": "c2",
+            "userId": "u2",
+            "deliveredAt": "2026-12-25T08:05:00.000Z"
+        }"#;
+        let event: RealtimeEvent = serde_json::from_str(raw).unwrap();
+        assert_eq!(event.kind, "conversation:delivered");
+        assert_eq!(event.conversation_id.as_deref(), Some("c2"));
+        assert_eq!(event.user_id.as_deref(), Some("u2"));
+        assert_eq!(
+            event.delivered_at.as_deref(),
+            Some("2026-12-25T08:05:00.000Z")
+        );
     }
 }

@@ -391,6 +391,15 @@ impl ApiClient {
         .await
     }
 
+    pub async fn mark_delivered(&self, conversation_id: &str) -> Result<(), VestenError> {
+        self.request_ok(
+            Method::PUT,
+            &format!("/conversations/{conversation_id}/delivered"),
+            Some(json!({})),
+        )
+        .await
+    }
+
     pub async fn react_message(
         &self,
         message_id: &str,

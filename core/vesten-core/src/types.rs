@@ -196,6 +196,8 @@ pub struct RawMessage {
     pub nonce: Option<String>,
     #[serde(rename = "createdAt")]
     pub created_at: String,
+    #[serde(rename = "deliveredAt", default)]
+    pub delivered_at: Option<String>,
     #[serde(rename = "editedAt")]
     pub edited_at: Option<String>,
     #[serde(default)]
@@ -258,6 +260,8 @@ pub struct RawMoment {
     pub nonce: String,
     #[serde(rename = "createdAt")]
     pub created_at: String,
+    #[serde(rename = "deliveredAt", default)]
+    pub delivered_at: Option<String>,
     #[serde(rename = "editedAt")]
     pub edited_at: Option<String>,
     #[serde(rename = "archivedAt")]
