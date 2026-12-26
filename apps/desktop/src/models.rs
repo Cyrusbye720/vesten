@@ -98,6 +98,8 @@ pub struct MessageVm {
     pub kind: String,
     pub text: String,
     pub created_at: String,
+    #[serde(default)]
+    pub delivered_at: Option<String>,
     pub media_id: Option<String>,
     pub media_name: Option<String>,
     pub media_kind: Option<String>,

@@ -212,6 +212,7 @@ enum Message {
     TogglePresence(bool),
     ToggleTyping(bool),
     ToggleKeepInBackground(bool),
+    SetRefreshSecs(u64),
     SetChatThemePreset(String, Option<String>, Option<String>, Option<String>),
     SetChatThemeRadius(String, f32),
     SetChatThemeFontSize(String, u32),
@@ -359,6 +360,8 @@ struct VestenDesktop {
     pin_draft: String,
     pin_error: Option<String>,
     keep_in_background: bool,
+    refresh_secs: u64,
+    is_syncing: bool,
     autostart_enabled: bool,
     saved_accounts: Vec<store::SavedAccount>,
     qr_code_text: Option<String>,
@@ -376,6 +379,8 @@ impl VestenDesktop {
         let session = store::load_session();
         let prefs = store::load_prefs();
         let keep_in_background = prefs.keep_in_background;
+        let refresh_secs = prefs.refresh_secs.clamp(2, 15);
+        let is_syncing = session.is_some();
         let autostart_enabled = autostart::is_enabled();
         let saved_accounts = prefs.saved_accounts.clone();
         let bubbles = theme::BubblePrefs {
@@ -505,6 +510,8 @@ impl VestenDesktop {
             pin_draft: String::new(),
             pin_error: None,
             keep_in_background,
+            refresh_secs,
+            is_syncing,
             autostart_enabled,
             saved_accounts,
             qr_code_text: None,
@@ -537,7 +544,10 @@ impl VestenDesktop {
             iced::time::every(Duration::from_millis(250)).map(|_| Message::TrayTick),
         ];
         if self.session.is_some() {
-            subs.push(iced::time::every(Duration::from_secs(4)).map(|_| Message::Tick));
+            subs.push(
+                iced::time::every(Duration::from_secs(self.refresh_secs.clamp(2, 15)))
+                    .map(|_| Message::Tick),
+            );
         }
         Subscription::batch(subs)
     }
@@ -548,6 +558,7 @@ impl VestenDesktop {
         prefs.active_theme_id = self.active_theme_id.clone();
         prefs.custom_themes = self.custom_themes.clone();
         prefs.keep_in_background = self.keep_in_background;
+        prefs.refresh_secs = self.refresh_secs.clamp(2, 15);
         prefs.outgoing_bubble = self.bubbles.outgoing.clone();
         prefs.incoming_bubble = self.bubbles.incoming.clone();
         prefs.bubble_radius = self.bubbles.radius;
@@ -1357,7 +1368,26 @@ impl VestenDesktop {
                     _ => {}
                 }
             }
-            Message::Refresh | Message::Tick => {
+            Message::SetRefreshSecs(secs) => {
+                self.refresh_secs = secs.clamp(2, 15);
+                self.persist_prefs();
+            }
+            Message::Refresh => {
+                self.is_syncing = true;
+                let mut tasks = vec![Self::fetch_refresh_task(
+                    self.origin.clone(),
+                    self.session.clone(),
+                )];
+                if let Route::Thread(cid) = &self.route {
+                    tasks.push(self.load_thread_task(cid.clone(), None));
+                }
+                return Task::batch(tasks);
+            }
+            Message::Tick => {
+                if self.is_syncing {
+                    return Task::none();
+                }
+                self.is_syncing = true;
                 let mut tasks = vec![Self::fetch_refresh_task(
                     self.origin.clone(),
                     self.session.clone(),
@@ -1369,6 +1399,7 @@ impl VestenDesktop {
             }
             Message::Refreshed(res) => match res {
                 Ok(snap) => {
+                    self.is_syncing = false;
                     let unread_total: u32 = snap.conversations.iter().map(|c| c.unread).sum();
                     let mut got_alert = false;
                     if let Some(prev_chat) = self.last_unread_chat {
@@ -1483,7 +1514,10 @@ impl VestenDesktop {
                         });
                     }
                 }
-                Err(e) => self.error = Some(e),
+                Err(e) => {
+                    self.is_syncing = false;
+                    self.error = Some(e);
+                }
             },
             Message::LoadMoreMoments => {
                 let Some(tok) = self.snap.moments_next_token.clone() else {
@@ -1759,6 +1793,7 @@ impl VestenDesktop {
                     kind: "media".to_string(),
                     text: String::new(),
                     created_at: time_util::now_iso_utc(),
+                    delivered_at: None,
                     media_id: (att.kind == "image").then(|| temp_id.clone()),
                     media_name: Some(att.name.clone()),
                     media_kind: Some(att.kind.clone()),
@@ -1855,6 +1890,7 @@ impl VestenDesktop {
                     kind: "text".to_string(),
                     text: body.clone(),
                     created_at: time_util::now_iso_utc(),
+                    delivered_at: None,
                     media_id: None,
                     media_name: None,
                     media_kind: None,
@@ -1929,7 +1965,6 @@ impl VestenDesktop {
                         self.msg_cache.insert(cid, self.messages.clone());
                         self.persist_chat_cache();
                     }
-                    return Self::fetch_refresh_task(self.origin.clone(), self.session.clone());
                 }
                 Err(e) => {
                     if let Some(existing) = self.messages.iter_mut().find(|m| m.id == temp_id) {
@@ -2117,7 +2152,9 @@ impl VestenDesktop {
                     self.open_thread_state(&id);
                     return Self::fetch_refresh_task(self.origin.clone(), self.session.clone());
                 }
-                Err(e) => self.error = Some(e),
+                Err(e) => {
+                    self.error = Some(e);
+                }
             },
             Message::CrewName(v) => self.crew_name = v,
             Message::CrewNote(v) => self.crew_note = v,
@@ -2312,7 +2349,9 @@ impl VestenDesktop {
                         return self.load_invites_task(cid.clone());
                     }
                 }
-                Err(e) => self.error = Some(e),
+                Err(e) => {
+                    self.error = Some(e);
+                }
             },
             Message::InvitesLoaded(res) => {
                 if let Ok(v) = res {
@@ -2379,7 +2418,9 @@ impl VestenDesktop {
             }
             Message::InvitePreviewed(res) => match res {
                 Ok(s) => self.invite_preview = Some(s),
-                Err(e) => self.error = Some(e),
+                Err(e) => {
+                    self.error = Some(e);
+                }
             },
             Message::JoinInvite => {
                 let Some(InvitePreviewState::Loaded {
@@ -2669,7 +2710,7 @@ impl VestenDesktop {
                                 .await
                                 .map_err(|e| e.to_string())?;
                         } else {
-                            let env = encrypt_warm_emoji(&moment.post_key_b64, "♥")
+                            let env = encrypt_warm_emoji(&moment.post_key_b64, "â™¥")
                                 .map_err(|e| e.to_string())?;
                             api.warm_moment(&moment.id, &env.ciphertext, &env.nonce)
                                 .await
@@ -3221,7 +3262,9 @@ impl VestenDesktop {
                         Message::QrLoginPolled,
                     );
                 }
-                Err(e) => self.error = Some(e),
+                Err(e) => {
+                    self.error = Some(e);
+                }
             },
             Message::QrLoginPolled(res) => match res {
                 Ok(st) if st.status == "approved" => {
@@ -3432,7 +3475,9 @@ impl VestenDesktop {
             }
             Message::CodesRegenerated(res) => match res {
                 Ok(codes) => self.recovery_codes = codes,
-                Err(e) => self.error = Some(e),
+                Err(e) => {
+                    self.error = Some(e);
+                }
             },
             Message::EmailDraft(v) => self.email_draft = v,
             Message::EmailCodeDraft(v) => self.email_code_draft = v,
@@ -3613,7 +3658,9 @@ impl VestenDesktop {
                     self.pin_draft.clear();
                     self.notice = Some("App PIN saved.".to_string());
                 }
-                Err(e) => self.error = Some(e),
+                Err(e) => {
+                    self.error = Some(e);
+                }
             },
             Message::RemovePin => {
                 store::clear_pin();
@@ -3694,7 +3741,9 @@ impl VestenDesktop {
                     }
                     return Task::batch(tasks);
                 }
-                Err(e) => self.error = Some(e),
+                Err(e) => {
+                    self.error = Some(e);
+                }
             },
         }
         Task::none()
@@ -4926,6 +4975,20 @@ impl VestenDesktop {
         .style(theme::surface_card);
 
         let mut feed_col = column![embers_tray].spacing(18).width(Length::Fixed(600.0));
+        if self.is_syncing {
+            feed_col = feed_col.push(
+                container(
+                    row![
+                        icons::render(Icon::Refresh, 13.0, theme::accent()),
+                        text("Syncing latest updates...").size(12).color(theme::muted()),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 12])
+                .style(theme::surface_card),
+            );
+        }
 
         if self.edit_moment_target.is_some() {
             feed_col = feed_col.push(
@@ -5735,14 +5798,14 @@ impl VestenDesktop {
                             .padding([2, 5]),
                     )
                     .push(
-                        button(text("♥").size(11))
-                            .on_press(Message::ToggleReaction(m.clone(), "♥".to_string()))
+                        button(text("â™¥").size(11))
+                            .on_press(Message::ToggleReaction(m.clone(), "â™¥".to_string()))
                             .style(theme::ghost_button)
                             .padding([2, 5]),
                     )
                     .push(
-                        button(text("👍").size(11))
-                            .on_press(Message::ToggleReaction(m.clone(), "👍".to_string()))
+                        button(text("ðŸ‘").size(11))
+                            .on_press(Message::ToggleReaction(m.clone(), "ðŸ‘".to_string()))
                             .style(theme::ghost_button)
                             .padding([2, 5]),
                     );
@@ -5819,45 +5882,58 @@ impl VestenDesktop {
 
             block = block.push(action_bar);
 
-            if m.mine && last_mine_idx == Some(idx) {
+            if m.mine && !m.deleted {
+                let is_seen = peer_last_read
+                    .map(|read_iso| time_util::compare_iso(read_iso, &m.created_at) != Ordering::Less)
+                    .unwrap_or(false);
+                let is_delivered = !is_seen && m.delivered_at.is_some();
+                let seen_blue = Color::from_rgb8(92, 214, 255);
                 let receipt = if m.failed {
                     row![text(self.t(TextKey::Failed)).size(11).color(theme::danger())]
                 } else if m.pending {
-                    row![
-                        icons::render(Icon::Clock, 11.0, theme::muted()),
-                        text(self.t(TextKey::Sending)).size(11).color(theme::muted()),
+                    let mut r = row![icons::render(Icon::Star, 11.0, theme::muted())]
+                        .spacing(3)
+                        .align_y(Alignment::Center);
+                    if last_mine_idx == Some(idx) {
+                        r = r.push(text(self.t(TextKey::Sending)).size(11).color(theme::muted()));
+                    }
+                    r
+                } else if is_seen {
+                    let mut r = row![
+                        icons::render(Icon::StarFilled, 11.0, seen_blue),
+                        icons::render(Icon::StarFilled, 11.0, seen_blue),
                     ]
-                    .spacing(4)
-                    .align_y(Alignment::Center)
-                } else if let Some(read_iso) = peer_last_read {
-                    if time_util::compare_iso(read_iso, &m.created_at) != Ordering::Less {
-                        let st = time_util::format_seen_time(read_iso);
+                    .spacing(2)
+                    .align_y(Alignment::Center);
+                    if last_mine_idx == Some(idx) {
+                        let st = peer_last_read.map(time_util::format_seen_time).unwrap_or_default();
                         let label = if st.is_empty() {
                             self.t(TextKey::Seen).to_string()
                         } else {
                             format!("{} {st}", self.t(TextKey::Seen))
                         };
-                        row![
-                            icons::render(Icon::CheckCheck, 13.0, theme::accent()),
-                            text(label).size(11).color(theme::accent()),
-                        ]
-                        .spacing(4)
-                        .align_y(Alignment::Center)
-                    } else {
-                        row![
-                            icons::render(Icon::Check, 12.0, theme::muted()),
-                            text(self.t(TextKey::Sent)).size(11).color(theme::muted()),
-                        ]
-                        .spacing(4)
-                        .align_y(Alignment::Center)
+                        r = r.push(text(label).size(11).color(seen_blue));
                     }
-                } else {
-                    row![
-                        icons::render(Icon::Check, 12.0, theme::muted()),
-                        text(self.t(TextKey::Sent)).size(11).color(theme::muted()),
+                    r
+                } else if is_delivered {
+                    let mut r = row![
+                        icons::render(Icon::StarFilled, 11.0, theme::muted()),
+                        icons::render(Icon::StarFilled, 11.0, theme::muted()),
                     ]
-                    .spacing(4)
-                    .align_y(Alignment::Center)
+                    .spacing(2)
+                    .align_y(Alignment::Center);
+                    if last_mine_idx == Some(idx) {
+                        r = r.push(text("Delivered").size(11).color(theme::muted()));
+                    }
+                    r
+                } else {
+                    let mut r = row![icons::render(Icon::StarFilled, 11.0, theme::muted())]
+                        .spacing(3)
+                        .align_y(Alignment::Center);
+                    if last_mine_idx == Some(idx) {
+                        r = r.push(text(self.t(TextKey::Sent)).size(11).color(theme::muted()));
+                    }
+                    r
                 };
                 block = block.push(receipt);
             }
@@ -7271,6 +7347,55 @@ impl VestenDesktop {
                 Message::ThemeStudio,
             ),
             self.view_pin_settings_card(),
+            container(
+                column![
+                    row![
+                        icons::render(Icon::Refresh, 16.0, theme::accent()),
+                        text("Sync refresh rate").size(15).color(theme::ink()),
+                        if self.is_syncing {
+                            text("Syncing...").size(12).color(theme::accent())
+                        } else {
+                            text("").size(12).color(theme::muted())
+                        },
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    text("Choose how frequently Vesten checks for new messages, receipts, and feed updates.")
+                        .size(12)
+                        .color(theme::muted()),
+                    row![
+                        button(text("Fast (2s)").size(12))
+                            .on_press(Message::SetRefreshSecs(2))
+                            .padding([7, 12])
+                            .style(if self.refresh_secs == 2 {
+                                theme::primary_button
+                            } else {
+                                theme::ghost_button
+                            }),
+                        button(text("Balanced (4s)").size(12))
+                            .on_press(Message::SetRefreshSecs(4))
+                            .padding([7, 12])
+                            .style(if self.refresh_secs == 4 {
+                                theme::primary_button
+                            } else {
+                                theme::ghost_button
+                            }),
+                        button(text("Saver (10s)").size(12))
+                            .on_press(Message::SetRefreshSecs(10))
+                            .padding([7, 12])
+                            .style(if self.refresh_secs == 10 {
+                                theme::primary_button
+                            } else {
+                                theme::ghost_button
+                            }),
+                    ]
+                    .spacing(8),
+                ]
+                .spacing(10),
+            )
+            .padding(16)
+            .width(Length::Fill)
+            .style(theme::surface_card),
             container(
                 column![
                     text("Background notifications")

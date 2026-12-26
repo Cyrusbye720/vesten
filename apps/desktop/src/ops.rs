@@ -182,12 +182,20 @@ pub fn decode_moments(
 pub async fn load_snapshot(origin: String, token: String, ring: KeyRing) -> Result<Snapshot, String> {
     let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
     api.set_token(Some(token));
-    let me = api.me().await.map_err(|e| e.to_string())?;
+    let (me_res, friends_res, convs_res, moments_res, plans_res, notifs_res) = tokio::join!(
+        api.me(),
+        api.friends(),
+        api.conversations(),
+        api.moments(30, None, None),
+        api.plans(),
+        api.notifications(),
+    );
+    let me = me_res.map_err(|e| e.to_string())?;
     let my_profile = me
         .profile
         .as_ref()
         .and_then(|env| decrypt_profile(&ring.profile_key, env).ok());
-    let f_resp = api.friends().await.map_err(|e| e.to_string())?;
+    let f_resp = friends_res.map_err(|e| e.to_string())?;
     let mut friends = Vec::new();
     let mut fmap = HashMap::new();
     let mut avatars = Vec::new();
@@ -243,7 +251,7 @@ pub async fn load_snapshot(origin: String, token: String, ring: KeyRing) -> Resu
         friends.push(vm);
     }
 
-    let raw_convs = api.conversations().await.map_err(|e| e.to_string())?;
+    let raw_convs = convs_res.map_err(|e| e.to_string())?;
     let mut conversations = Vec::new();
     let mut conv_map = HashMap::new();
     for c in raw_convs {
@@ -331,7 +339,7 @@ pub async fn load_snapshot(origin: String, token: String, ring: KeyRing) -> Resu
         conversations.push(vm);
     }
 
-    let raw_moments = api.moments(30, None, None).await.map_err(|e| e.to_string())?;
+    let raw_moments = moments_res.map_err(|e| e.to_string())?;
     let moments_next_token = raw_moments.next_page_token;
     let (moments, media_jobs) = decode_moments(raw_moments.items, &ring);
     let mut media = Vec::new();
@@ -343,7 +351,7 @@ pub async fn load_snapshot(origin: String, token: String, ring: KeyRing) -> Resu
         }
     }
 
-    let raw_plans = api.plans().await.unwrap_or_default();
+    let raw_plans = plans_res.unwrap_or_default();
     let mut plans = Vec::new();
     for p in raw_plans {
         let Some(conv) = conv_map.get(&p.conversation_id) else {
@@ -394,7 +402,7 @@ pub async fn load_snapshot(origin: String, token: String, ring: KeyRing) -> Resu
         });
     }
 
-    let (notifications, unread_notifications) = api.notifications().await.unwrap_or_default();
+    let (notifications, unread_notifications) = notifs_res.unwrap_or_default();
     Ok(Snapshot {
         user_id: me.id,
         handle: me.handle.clone(),
@@ -566,6 +574,7 @@ pub fn decode_single_message(
                 .unwrap_or_else(|| "Encrypted message".to_string())
         },
         created_at: m.created_at,
+        delivered_at: m.delivered_at,
         media_id: payload.as_ref().and_then(|p| p.media_id.clone()),
         media_name: payload.as_ref().and_then(|p| p.media_name.clone()),
         media_kind: payload.as_ref().and_then(|p| p.media_kind.clone()),

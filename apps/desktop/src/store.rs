@@ -71,6 +71,12 @@ pub struct AppPrefs {
     pub autostart_enabled: bool,
     #[serde(default, rename = "savedAccounts")]
     pub saved_accounts: Vec<SavedAccount>,
+    #[serde(default = "default_refresh_secs", rename = "refreshSecs")]
+    pub refresh_secs: u64,
+}
+
+fn default_refresh_secs() -> u64 {
+    2
 }
 
 fn default_true() -> bool {
@@ -112,6 +118,7 @@ impl Default for AppPrefs {
             chat_themes: HashMap::new(),
             autostart_enabled: false,
             saved_accounts: Vec::new(),
+            refresh_secs: default_refresh_secs(),
         }
     }
 }
