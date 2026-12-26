@@ -8,6 +8,7 @@ type Client = {
   sessionId: string;
   ws: WSContext;
   lastTypingAt: number;
+  lastPingAt: number;
 };
 
 type Ticket = {
@@ -59,6 +60,7 @@ export const hub = {
       sessionId: ticket.sessionId,
       ws,
       lastTypingAt: 0,
+      lastPingAt: Date.now(),
     };
     let userClients = clientsByUser.get(client.userId);
     const wasOffline = !userClients || userClients.size === 0;
@@ -121,6 +123,7 @@ export const hub = {
       return;
     }
     if (parsed.type === 'ping') {
+      client.lastPingAt = Date.now();
       touchSessionNow(client.sessionId);
       client.ws.send(JSON.stringify({ type: 'pong' }));
       return;
@@ -193,5 +196,21 @@ export const hub = {
 
   onlineFriendIds(userId: string): string[] {
     return [...clientsByUser.keys()].filter((id) => id !== userId);
+  },
+
+  pruneStale(maxIdleMs = 60_000): void {
+    const cutoff = Date.now() - maxIdleMs;
+    for (const userClients of [...clientsByUser.values()]) {
+      for (const client of [...userClients.values()]) {
+        if (client.lastPingAt < cutoff) {
+          try {
+            client.ws.close(4003, 'idle-timeout');
+          } catch {
+            void 0;
+          }
+          hub.unregister(client);
+        }
+      }
+    }
   },
 };

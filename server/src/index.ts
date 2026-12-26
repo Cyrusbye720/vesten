@@ -229,6 +229,7 @@ async function main(): Promise<void> {
   injectWebSocket(server);
 
   setInterval(() => void cleanup(), 30 * 60_000).unref();
+  setInterval(() => hub.pruneStale(60_000), 25_000).unref();
   void cleanup();
 
   const shutdown = async () => {

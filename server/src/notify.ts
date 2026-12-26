@@ -38,9 +38,7 @@ export async function notifyUser(
     },
   });
   if (push) {
-    if (!hub.isOnline(userId)) {
-      void sendPushToUser(userId, push);
-    }
+    void sendPushToUser(userId, push);
     void sendFcmToUser(userId, { ...push, channel: 'activity' });
   }
 }
@@ -51,13 +49,16 @@ export async function unreadNotificationCount(userId: string): Promise<number> {
 }
 
 export async function pushToOfflineMembers(memberIds: string[], excludeUserId: string, payload: PushPayload): Promise<void> {
-  for (const memberId of memberIds) {
-    if (memberId === excludeUserId) continue;
-    if (!hub.isOnline(memberId)) {
-      void sendPushToUser(memberId, payload);
-    }
-    void sendFcmToUser(memberId, payload);
-  }
+  await Promise.all(
+    memberIds
+      .filter((memberId) => memberId !== excludeUserId)
+      .map((memberId) =>
+        Promise.allSettled([
+          sendPushToUser(memberId, payload),
+          sendFcmToUser(memberId, payload),
+        ]),
+      ),
+  );
 }
 
 export async function conversationNameForPush(conversationId: string): Promise<string> {

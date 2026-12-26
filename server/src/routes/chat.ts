@@ -40,6 +40,7 @@ type MessageRow = {
   nonce: string | null;
   forwarded?: boolean;
   expires_at?: string | null;
+  delivered_at?: string | null;
   created_at: string;
   edited_at?: string | null;
   deleted_at: string | null;
@@ -55,6 +56,7 @@ function serializeMessage(row: MessageRow) {
     nonce: row.nonce,
     forwarded: Boolean(row.forwarded),
     expiresAt: toIsoTimestamp(row.expires_at),
+    deliveredAt: toIsoTimestamp(row.delivered_at),
     createdAt: row.created_at,
     editedAt: row.edited_at || null,
     deleted: Boolean(row.deleted_at),
@@ -513,7 +515,7 @@ chat.get('/conversations/:id/messages', async (c) => {
   const limit = Math.min(Math.max(Number.isFinite(limitRaw) ? limitRaw : 50, 1), 100);
   const pageToken = decodePageToken(c.req.query('pageToken'));
   const rows = await q<any>(
-    `SELECT m.id, m.sender_id, m.reply_to_id, m.ciphertext, m.nonce, m.forwarded, m.expires_at, m.created_at, m.edited_at, m.deleted_at,
+    `SELECT m.id, m.sender_id, m.reply_to_id, m.ciphertext, m.nonce, m.forwarded, m.expires_at, m.delivered_at, m.created_at, m.edited_at, m.deleted_at,
             COALESCE((SELECT json_agg(json_build_object('userId', r.user_id, 'ciphertext', r.ciphertext, 'nonce', r.nonce))
                         FROM message_reactions r WHERE r.message_id = m.id), '[]'::json) AS reactions
        FROM messages m
@@ -524,6 +526,17 @@ chat.get('/conversations/:id/messages', async (c) => {
       LIMIT $4`,
     [conversationId, pageToken?.createdAt ?? null, pageToken?.id ?? null, limit + 1],
   );
+  const undelivered = await q<{ id: string }>(
+    `UPDATE messages SET delivered_at = now()
+      WHERE conversation_id = $1 AND sender_id IS DISTINCT FROM $2 AND delivered_at IS NULL AND deleted_at IS NULL
+      RETURNING id`,
+    [conversationId, me.id],
+  );
+  if (undelivered.length > 0) {
+    const deliveredAt = new Date().toISOString();
+    const ids = await memberIdsOf(conversationId);
+    hub.sendToUsers(ids, { type: 'conversation:delivered', conversationId, userId: me.id, deliveredAt });
+  }
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit);
   const oldest = page[page.length - 1];
@@ -568,24 +581,51 @@ chat.post('/conversations/:id/messages', rateLimit('message-send', 240, 60_000, 
     `INSERT INTO messages (id, conversation_id, sender_id, reply_to_id, ciphertext, nonce, forwarded, expires_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
      ON CONFLICT (id) DO NOTHING
-     RETURNING id, sender_id, reply_to_id, ciphertext, nonce, forwarded, expires_at, created_at, edited_at, deleted_at`,
+     RETURNING id, sender_id, reply_to_id, ciphertext, nonce, forwarded, expires_at, delivered_at, created_at, edited_at, deleted_at`,
     [body.id, conversationId, me.id, replyToId, body.ciphertext, body.nonce, Boolean(body.forwarded), expiresAt],
   );
   if (!inserted) {
     const existing = await one<any>(
-      'SELECT id, sender_id, reply_to_id, ciphertext, nonce, forwarded, expires_at, created_at, edited_at, deleted_at FROM messages WHERE id = $1 AND conversation_id = $2',
+      'SELECT id, sender_id, reply_to_id, ciphertext, nonce, forwarded, expires_at, delivered_at, created_at, edited_at, deleted_at FROM messages WHERE id = $1 AND conversation_id = $2',
       [body.id, conversationId],
     );
     if (!existing) throw new ApiError(409, 'CONFLICT', 'Message could not be saved.');
     return c.json({ message: serializeMessage({ ...existing, reactions: [] }) });
   }
   await q('UPDATE conversation_members SET last_read_at = now() WHERE conversation_id = $1 AND user_id = $2', [conversationId, me.id]);
-  const message = serializeMessage({ ...inserted, reactions: [] });
   const ids = await memberIdsOf(conversationId);
+  const onlineOthers = ids.some((uid) => uid !== me.id && hub.isOnline(uid));
+  let finalInserted = inserted;
+  if (onlineOthers) {
+    const updated = await one<any>(
+      'UPDATE messages SET delivered_at = now() WHERE id = $1 RETURNING id, sender_id, reply_to_id, ciphertext, nonce, forwarded, expires_at, delivered_at, created_at, edited_at, deleted_at',
+      [inserted.id],
+    );
+    if (updated) finalInserted = updated;
+  }
+  const message = serializeMessage({ ...finalInserted, reactions: [] });
   hub.sendToUsers(ids, { type: 'message:new', conversationId, userId: me.id, senderHandle: me.handle, message });
   const label = member.type === 'crew' ? 'New message in your Crew' : 'New message';
   void pushToOfflineMembers(ids, me.id, { title: `@${me.handle}`, body: label, url: `/chats/${conversationId}`, tag: `conv-${conversationId}`, channel: 'messages', conversationId });
   return c.json({ message }, 201);
+});
+
+chat.put('/conversations/:id/delivered', async (c) => {
+  const me = c.get('user');
+  const conversationId = c.req.param('id');
+  await requireConversationMember(conversationId, me.id);
+  const rows = await q<{ id: string }>(
+    `UPDATE messages SET delivered_at = now()
+      WHERE conversation_id = $1 AND sender_id IS DISTINCT FROM $2 AND delivered_at IS NULL AND deleted_at IS NULL
+      RETURNING id`,
+    [conversationId, me.id],
+  );
+  const deliveredAt = new Date().toISOString();
+  if (rows.length > 0) {
+    const ids = await memberIdsOf(conversationId);
+    hub.sendToUsers(ids, { type: 'conversation:delivered', conversationId, userId: me.id, deliveredAt });
+  }
+  return c.json({ ok: true, deliveredAt });
 });
 
 chat.put('/conversations/:id/read', async (c) => {

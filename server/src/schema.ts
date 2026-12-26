@@ -219,6 +219,7 @@ CREATE TABLE IF NOT EXISTS messages (
   nonce text,
   forwarded boolean NOT NULL DEFAULT false,
   expires_at timestamptz,
+  delivered_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   edited_at timestamptz,
   deleted_at timestamptz
@@ -226,6 +227,7 @@ CREATE TABLE IF NOT EXISTS messages (
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_id uuid REFERENCES messages(id) ON DELETE SET NULL;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS forwarded boolean NOT NULL DEFAULT false;
 ALTER TABLE messages ADD COLUMN IF NOT EXISTS expires_at timestamptz;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivered_at timestamptz;
 CREATE INDEX IF NOT EXISTS messages_conv_idx ON messages(conversation_id, created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS messages_exp_idx ON messages(expires_at) WHERE expires_at IS NOT NULL;
 

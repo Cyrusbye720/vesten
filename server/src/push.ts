@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import * as webpush from 'web-push';
 import { CFG } from './config.js';
 import { q } from './db.js';
+import { hub } from './ws.js';
 
 const webPushConfigured = Boolean(CFG.vapidPublicKey && CFG.vapidPrivateKey);
 
@@ -119,7 +120,7 @@ export async function sendPushToUser(userId: string, payload: PushPayload): Prom
           await webpush.sendNotification(
             { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
             JSON.stringify(payload),
-            { TTL: 3600, urgency: 'normal' },
+            { TTL: 86400, urgency: 'high' },
           );
         } catch (error: any) {
           const status = Number(error?.statusCode || 0);
@@ -149,49 +150,87 @@ export async function sendFcmToUser(userId: string, payload: PushPayload): Promi
     const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`;
     await Promise.all(
       tokens.map(async ({ token }) => {
-        try {
-          const res = await fetch(endpoint, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              'Content-Type': 'application/json',
+        const body = JSON.stringify({
+          message: {
+            token,
+            notification: {
+              title: payload.title,
+              body: payload.body,
             },
-            body: JSON.stringify({
-              message: {
-                token,
-                notification: {
-                  title: payload.title,
-                  body: payload.body,
-                },
-                data: {
-                  url: payload.url,
-                  tag: payload.tag,
-                  channel: payload.channel || 'activity',
-                  conversationId: payload.conversationId || '',
-                },
-                android: {
-                  priority: 'HIGH',
-                  ttl: '86400s',
-                  notification: {
-                    channel_id: channelId,
-                    tag: payload.tag,
-                    sound: 'default',
-                    default_vibrate_timings: true,
-                    color: '#D89A8E',
-                    visibility: 'PRIVATE',
-                  },
-                },
+            data: {
+              url: payload.url,
+              tag: payload.tag,
+              channel: payload.channel || 'activity',
+              conversationId: payload.conversationId || '',
+            },
+            android: {
+              priority: 'HIGH',
+              ttl: '86400s',
+              direct_boot_ok: true,
+              notification: {
+                channel_id: channelId,
+                tag: payload.tag,
+                sound: 'default',
+                default_vibrate_timings: true,
+                default_light_settings: true,
+                notification_priority: 'PRIORITY_MAX',
+                color: '#D89A8E',
+                visibility: 'PRIVATE',
               },
-            }),
-          });
-          if (!res.ok) {
+            },
+          },
+        });
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            const res = await fetch(endpoint, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body,
+              signal: AbortSignal.timeout(5000),
+            });
+            if (res.ok) {
+              if (payload.conversationId) {
+                const updated = await q<{ id: string }>(
+                  `UPDATE messages SET delivered_at = now()
+                    WHERE conversation_id = $1 AND sender_id IS DISTINCT FROM $2 AND delivered_at IS NULL AND deleted_at IS NULL
+                    RETURNING id`,
+                  [payload.conversationId, userId],
+                ).catch(() => []);
+                if (updated.length > 0) {
+                  const members = await q<{ user_id: string }>(
+                    'SELECT user_id FROM conversation_members WHERE conversation_id = $1',
+                    [payload.conversationId],
+                  ).catch(() => []);
+                  hub.sendToUsers(
+                    members.map((m) => m.user_id),
+                    {
+                      type: 'conversation:delivered',
+                      conversationId: payload.conversationId,
+                      userId,
+                      deliveredAt: new Date().toISOString(),
+                    },
+                  );
+                }
+              }
+              break;
+            }
             const text = await res.text().catch(() => '');
             if (res.status === 404 || text.includes('UNREGISTERED')) {
               await q('DELETE FROM fcm_tokens WHERE token = $1', [token]);
+              break;
+            }
+            if (res.status < 500 && res.status !== 429) {
+              console.error('FCM rejected:', res.status, text.slice(0, 160));
+              break;
+            }
+          } catch (error) {
+            if (attempt === 1) {
+              console.error('FCM token send failed:', error instanceof Error ? error.message : error);
             }
           }
-        } catch (error) {
-          console.error('FCM token send failed:', error instanceof Error ? error.message : error);
         }
       }),
     );
