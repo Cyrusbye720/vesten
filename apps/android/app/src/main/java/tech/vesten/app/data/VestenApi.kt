@@ -39,6 +39,11 @@ class VestenApi(private val origin: String = "https://vesten.tech") {
         .readTimeout(15, TimeUnit.SECONDS)
         .pingInterval(15, TimeUnit.SECONDS)
         .build()
+    private val mediaHttp = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
+        .build()
 
     @Volatile
     var token: String? = null
@@ -61,7 +66,7 @@ class VestenApi(private val origin: String = "https://vesten.tech") {
                 "DELETE" -> if (reqBody != null) builder.delete(reqBody) else builder.delete()
             }
             val response = try {
-                http.newCall(builder.build()).execute()
+                mediaHttp.newCall(builder.build()).execute()
             } catch (_: SocketTimeoutException) {
                 throw ApiException(0, "The request timed out. Please try again.")
             } catch (_: UnknownHostException) {
@@ -633,7 +638,7 @@ class VestenApi(private val origin: String = "https://vesten.tech") {
                 .post(encryptedBytes.toRequestBody(octetMedia))
             token?.let { builder.header("Authorization", "Bearer $it") }
             val response = try {
-                http.newCall(builder.build()).execute()
+                mediaHttp.newCall(builder.build()).execute()
             } catch (_: SocketTimeoutException) {
                 throw ApiException(0, "Upload timed out. Please try again.")
             } catch (_: IOException) {
@@ -656,7 +661,7 @@ class VestenApi(private val origin: String = "https://vesten.tech") {
             .get()
         token?.let { builder.header("Authorization", "Bearer $it") }
         val response = try {
-            http.newCall(builder.build()).execute()
+            mediaHttp.newCall(builder.build()).execute()
         } catch (_: IOException) {
             throw ApiException(0, "Media could not be loaded. Check your connection.")
         }

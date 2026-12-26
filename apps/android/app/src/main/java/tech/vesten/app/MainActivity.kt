@@ -523,6 +523,9 @@ private fun VestenRoot(
                     onOpenUser = openUser,
                     onRetry = { msg -> vm.retryMessage(cid, msg) },
                     onSaveImage = vm::saveImageToGallery,
+                    onSaveVideo = vm::saveVideoToGallery,
+                    onEnsureMedia = { mediaId -> vm.ensureMediaLoaded(cid, mediaId) },
+                    onLocalError = vm::showLocalError,
                 )
             }
             composable("chat-info/{cid}", arguments = listOf(navArgument("cid") { type = NavType.StringType })) { back ->

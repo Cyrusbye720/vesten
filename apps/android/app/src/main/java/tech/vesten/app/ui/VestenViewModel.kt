@@ -642,6 +642,7 @@ class VestenViewModel : ViewModel() {
             api.token = null
             ring = null
             messagesByConv.clear()
+            pendingMedia.clear()
             outbox.clear()
             chatCache?.clearUser(uid)
             chatCache?.clearAll()
@@ -923,19 +924,77 @@ class VestenViewModel : ViewModel() {
     }
 
     private fun mergeMessages(existing: List<MessageView>, serverMessages: List<MessageView>): List<MessageView> {
-        val serverIds = serverMessages.map { it.id }.toSet()
-        val stillPending = existing.filter { (it.pending || it.failed) && it.id !in serverIds }
-        val existingById = existing.associateBy { it.id }
-        val mergedServer = serverMessages.map { srv ->
-            val old = existingById[srv.id]
+        val byId = LinkedHashMap<String, MessageView>()
+        existing.forEach { byId[it.id] = it }
+        serverMessages.forEach { srv ->
+            val old = byId[srv.id]
             val delivered = srv.deliveredAt ?: old?.deliveredAt
-            if (old != null && srv.kind == "media" && srv.mediaId == null) {
+            byId[srv.id] = if (old != null && srv.kind == "media" && srv.mediaId == null) {
                 old.copy(pending = false, failed = false, deliveredAt = delivered)
             } else {
-                srv.copy(deliveredAt = delivered, failed = false)
+                srv.copy(pending = false, failed = false, deliveredAt = delivered)
             }
         }
-        return (mergedServer + stillPending).sortedBy { parseIsoMillis(it.createdAt) ?: Long.MAX_VALUE }
+        return byId.values.sortedWith(
+            compareBy<MessageView> { parseIsoMillis(it.createdAt) ?: Long.MAX_VALUE }.thenBy { it.id },
+        )
+    }
+
+    private val pendingMedia = mutableMapOf<String, PendingAttachment>()
+
+    fun showLocalError(message: String) {
+        _state.value = _state.value.copy(error = message)
+    }
+
+    fun ensureMediaLoaded(conversationId: String, mediaId: String) {
+        val conv = _state.value.conversations.firstOrNull { it.id == conversationId } ?: return
+        fetchMediaBlob(mediaId, conv.keyB64, isAvatar = false, ownerId = mediaId)
+    }
+
+    private fun mediaPreviewLabel(kind: String?): String = when (kind) {
+        "image" -> "Photo"
+        "video" -> "Video"
+        "voice", "audio" -> "Voice note"
+        "sticker" -> "Sticker"
+        else -> "Shared file"
+    }
+
+    fun saveVideoToGallery(bytes: ByteArray, fileName: String, mime: String) {
+        val ctx = appContext ?: return
+        val safeBase = fileName.substringBeforeLast('.').ifBlank { "vesten-video" }
+            .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val ext = fileName.substringAfterLast('.', "mp4").lowercase()
+            .takeIf { it in setOf("mp4", "mov", "webm", "mkv", "m4v", "3gp") } ?: "mp4"
+        val resolvedMime = if (mime.startsWith("video/")) mime else "video/mp4"
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Video.Media.DISPLAY_NAME, "$safeBase.$ext")
+                        put(MediaStore.Video.Media.MIME_TYPE, resolvedMime)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/Vesten")
+                            put(MediaStore.Video.Media.IS_PENDING, 1)
+                        }
+                    }
+                    val resolver = ctx.contentResolver
+                    val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: return@runCatching false
+                    resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return@runCatching false
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        values.clear()
+                        values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                    }
+                    true
+                }.getOrDefault(false)
+            }
+            if (saved) {
+                _state.value = _state.value.copy(banner = "Saved video to gallery.")
+            } else {
+                _state.value = _state.value.copy(error = "Could not save video.")
+            }
+        }
     }
 
     private fun applyDeliveredReceipt(conversationId: String, recipientId: String, deliveredAt: String) {
@@ -1127,7 +1186,9 @@ class VestenViewModel : ViewModel() {
                 }
                 persistChatCache()
                 views.forEach { m ->
-                    if (m.mediaId != null && m.mediaKind == "image") fetchMediaBlob(m.mediaId, conv.keyB64, false, m.mediaId)
+                    if (m.mediaId != null && (m.mediaKind == "image" || m.mediaKind == "voice" || m.mediaKind == "audio" || m.mediaKind == "sticker")) {
+                        fetchMediaBlob(m.mediaId, conv.keyB64, false, m.mediaId)
+                    }
                 }
             }
         }
@@ -1157,7 +1218,9 @@ class VestenViewModel : ViewModel() {
                         _state.value = _state.value.copy(messages = merged, messagesNextToken = page.nextPageToken)
                     }
                     views.forEach { m ->
-                        if (m.mediaId != null && m.mediaKind == "image") fetchMediaBlob(m.mediaId, conv.keyB64, false, m.mediaId)
+                        if (m.mediaId != null && (m.mediaKind == "image" || m.mediaKind == "voice" || m.mediaKind == "audio" || m.mediaKind == "sticker")) {
+                            fetchMediaBlob(m.mediaId, conv.keyB64, false, m.mediaId)
+                        }
                     }
                     withContext(Dispatchers.IO) { api.markRead(conversationId) }
                     val clearedConvs = _state.value.conversations.map {
@@ -1218,6 +1281,15 @@ class VestenViewModel : ViewModel() {
     }
 
     fun retryMessage(conversationId: String, message: MessageView) {
+        val pendingAtt = pendingMedia.remove(message.id)
+        if (pendingAtt != null) {
+            storeThreadMessages(
+                conversationId,
+                messagesByConv[conversationId].orEmpty().filterNot { it.id == message.id },
+            )
+            sendMediaMessage(conversationId, pendingAtt, message.text, message.replyToId)
+            return
+        }
         if (message.kind != "text" || message.text.isBlank()) return
         storeThreadMessages(
             conversationId,
@@ -1282,6 +1354,10 @@ class VestenViewModel : ViewModel() {
 
     fun sendMediaMessage(conversationId: String, att: PendingAttachment, caption: String = "", replyToId: String? = null) {
         val conv = _state.value.conversations.firstOrNull { it.id == conversationId } ?: return
+        if (att.bytes.size > 24 * 1024 * 1024) {
+            _state.value = _state.value.copy(error = "Files must be 24 MB or smaller.")
+            return
+        }
         val messageId = vestenNewId()
         val tempMediaId = "local:$messageId"
         val optimistic = MessageView(
@@ -1292,7 +1368,7 @@ class VestenViewModel : ViewModel() {
             mine = true,
             kind = "media",
             text = caption.trim(),
-            mediaId = if (att.kind == "image") tempMediaId else null,
+            mediaId = if (att.kind == "image" || att.kind == "voice" || att.kind == "audio" || att.kind == "video") tempMediaId else null,
             mediaName = att.name,
             mediaMime = att.mime,
             mediaKind = att.kind,
@@ -1302,11 +1378,12 @@ class VestenViewModel : ViewModel() {
             deleted = false,
             pending = true,
         )
-        if (att.kind == "image") {
+        pendingMedia[messageId] = att
+        if (att.kind == "image" || att.kind == "voice" || att.kind == "audio" || att.kind == "video") {
             _state.value = _state.value.copy(mediaCache = _state.value.mediaCache + (tempMediaId to att.bytes))
         }
         storeThreadMessages(conversationId, messagesByConv[conversationId].orEmpty() + optimistic)
-        updateConversationPreview(conversationId, "Shared ${att.kind}")
+        updateConversationPreview(conversationId, mediaPreviewLabel(att.kind))
         viewModelScope.launch {
             runCatching {
                 val (uploadBytes, uploadMime) = if (att.kind == "image") {
@@ -1316,7 +1393,8 @@ class VestenViewModel : ViewModel() {
                 val mediaId = api.uploadMedia(enc, conversationId)
                 val env = vestenEncryptMediaMessage(conv.keyB64, caption, mediaId, att.name, uploadMime, att.kind, uploadBytes.size.toULong())
                 val raw = api.sendMessage(conversationId, messageId, env.ciphertext, env.nonce, replyToId)
-                if (att.kind == "image") {
+                pendingMedia.remove(messageId)
+                if (att.kind == "image" || att.kind == "voice" || att.kind == "audio" || att.kind == "video") {
                     val updatedCache = (_state.value.mediaCache - tempMediaId) + (mediaId to uploadBytes)
                     _state.value = _state.value.copy(mediaCache = updatedCache)
                 }
@@ -1332,14 +1410,14 @@ class VestenViewModel : ViewModel() {
                     messagesByConv[conversationId].orEmpty().map { if (it.id == messageId) confirmed else it },
                 )
             }.onFailure { err ->
-                val cleanedCache = _state.value.mediaCache - tempMediaId
                 storeThreadMessages(
                     conversationId,
-                    messagesByConv[conversationId].orEmpty().filterNot { it.id == messageId },
+                    messagesByConv[conversationId].orEmpty().map {
+                        if (it.id == messageId) it.copy(pending = false, failed = true) else it
+                    },
                 )
                 _state.value = _state.value.copy(
-                    mediaCache = cleanedCache,
-                    error = err.message ?: "Upload failed.",
+                    error = err.message ?: "Upload failed. Tap the message to retry.",
                 )
             }
         }
@@ -2112,7 +2190,7 @@ class VestenViewModel : ViewModel() {
                                                         if (_state.value.activeConversationId == convId) {
                                                             _state.value = _state.value.copy(messages = merged)
                                                         }
-                                                        val preview = if (decoded.kind == "media") "Shared ${decoded.mediaKind ?: "media"}" else decoded.text
+                                                        val preview = if (decoded.kind == "media") mediaPreviewLabel(decoded.mediaKind) else decoded.text
                                                         val updatedConvs = _state.value.conversations.map { c ->
                                                             if (c.id == convId) {
                                                                 c.copy(
@@ -2126,7 +2204,7 @@ class VestenViewModel : ViewModel() {
                                                             unreadChats = updatedConvs.sumOf { it.unread },
                                                         )
                                                         persistChatCache(conversations = updatedConvs)
-                                                        if (decoded.mediaId != null && decoded.mediaKind == "image") {
+                                                        if (decoded.mediaId != null && (decoded.mediaKind == "image" || decoded.mediaKind == "voice" || decoded.mediaKind == "audio" || decoded.mediaKind == "sticker")) {
                                                             fetchMediaBlob(decoded.mediaId, targetConv.keyB64, false, decoded.mediaId)
                                                         }
                                                     }

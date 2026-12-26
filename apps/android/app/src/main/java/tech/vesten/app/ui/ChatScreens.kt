@@ -1,10 +1,17 @@
 package tech.vesten.app.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.media.MediaRecorder
+import android.net.Uri
+import android.os.Build
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -46,11 +53,14 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
@@ -67,15 +77,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -223,6 +237,9 @@ fun ChatThreadScreen(
     onOpenUser: (String) -> Unit,
     onRetry: (MessageView) -> Unit = {},
     onSaveImage: (ByteArray, String) -> Unit = { _, _ -> },
+    onSaveVideo: (ByteArray, String, String) -> Unit = { _, _, _ -> },
+    onEnsureMedia: (String) -> Unit = {},
+    onLocalError: (String) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -262,29 +279,143 @@ fun ChatThreadScreen(
         else -> stringResource(R.string.presence_offline)
     }
 
+    fun queryDisplayName(uri: Uri, fallback: String): String {
+        return runCatching {
+            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cur ->
+                if (cur.moveToFirst()) cur.getString(0) else null
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallback
+    }
+
+    fun sendPickedUri(uri: Uri, defaultMime: String, defaultName: String) {
+        runCatching {
+            val mime = ctx.contentResolver.getType(uri) ?: defaultMime
+            val kind = when {
+                mime.startsWith("image/") -> "image"
+                mime.startsWith("video/") -> "video"
+                mime.startsWith("audio/") -> "voice"
+                else -> "file"
+            }
+            val fallbackName = when (kind) {
+                "video" -> "video.mp4"
+                "voice" -> "voice.m4a"
+                "image" -> "photo.jpg"
+                else -> defaultName
+            }
+            val name = queryDisplayName(uri, fallbackName)
+            val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching
+            if (bytes.size > 24 * 1024 * 1024) {
+                onLocalError("Files must be 24 MB or smaller.")
+                return@runCatching
+            }
+            onSendMedia(PendingAttachment(name, mime, kind, bytes), replyTarget?.id)
+            replyTarget = null
+        }.onFailure {
+            onLocalError("Could not read the selected file.")
+        }
+    }
+
     val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            runCatching {
-                val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching
-                val mime = ctx.contentResolver.getType(uri) ?: "application/octet-stream"
-                val kind = if (mime.startsWith("image/")) "image" else if (mime.startsWith("audio/")) "audio" else "file"
-                onSendMedia(PendingAttachment("attachment", mime, kind, bytes), replyTarget?.id)
+        if (uri != null) sendPickedUri(uri, "application/octet-stream", "attachment")
+    }
+
+    var viewingPhoto by remember { mutableStateOf<Pair<ByteArray, String>?>(null) }
+    var viewingVideoUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingVideoPlayId by remember { mutableStateOf<String?>(null) }
+    var cameraOpen by remember { mutableStateOf(false) }
+
+    var isRecordingVoice by remember { mutableStateOf(false) }
+    var voiceSeconds by remember { mutableIntStateOf(0) }
+    var voiceRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var voiceFile by remember { mutableStateOf<File?>(null) }
+
+    fun stopAndCleanupVoice(send: Boolean) {
+        val rec = voiceRecorder
+        val file = voiceFile
+        voiceRecorder = null
+        voiceFile = null
+        isRecordingVoice = false
+        voiceSeconds = 0
+        if (rec != null) {
+            runCatching { rec.stop() }
+            runCatching { rec.reset() }
+            runCatching { rec.release() }
+        }
+        if (send && file != null && file.exists()) {
+            val bytes = runCatching { file.readBytes() }.getOrNull()
+            runCatching { file.delete() }
+            if (bytes != null && bytes.size > 512) {
+                onSendMedia(PendingAttachment("voice_${System.currentTimeMillis()}.m4a", "audio/mp4", "voice", bytes), replyTarget?.id)
                 replyTarget = null
+            } else {
+                onLocalError("Voice note was too short.")
+            }
+        } else {
+            runCatching { file?.delete() }
+        }
+    }
+
+    fun startVoiceRecording() {
+        val outFile = File(ctx.cacheDir, "vesten_rec_${System.currentTimeMillis()}.m4a")
+        val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(ctx) else @Suppress("DEPRECATION") MediaRecorder()
+        val ok = runCatching {
+            rec.setAudioSource(MediaRecorder.AudioSource.MIC)
+            rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            rec.setAudioEncodingBitRate(64000)
+            rec.setAudioSamplingRate(44100)
+            rec.setAudioChannels(1)
+            rec.setOutputFile(outFile.absolutePath)
+            rec.prepare()
+            rec.start()
+        }.isSuccess
+        if (ok) {
+            voiceRecorder = rec
+            voiceFile = outFile
+            voiceSeconds = 0
+            isRecordingVoice = true
+        } else {
+            runCatching { rec.release() }
+            runCatching { outFile.delete() }
+            onLocalError("Could not access microphone right now.")
+        }
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startVoiceRecording()
+        else onLocalError("Allow microphone permission to record voice notes.")
+    }
+
+    LaunchedEffect(isRecordingVoice) {
+        if (isRecordingVoice) {
+            while (isRecordingVoice) {
+                delay(1000)
+                voiceSeconds += 1
             }
         }
     }
 
-    var viewingPhoto by remember { mutableStateOf<Pair<ByteArray, String>?>(null) }
-    var cameraOpen by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (voiceRecorder != null) stopAndCleanupVoice(false)
+        }
+    }
 
     val galleryPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            runCatching {
-                val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching
-                val mime = ctx.contentResolver.getType(uri) ?: "image/jpeg"
-                onSendMedia(PendingAttachment("photo.jpg", mime, "image", bytes), replyTarget?.id)
-                replyTarget = null
+        if (uri != null) sendPickedUri(uri, "image/jpeg", "photo.jpg")
+    }
+
+    LaunchedEffect(pendingVideoPlayId, state.mediaCache) {
+        val mid = pendingVideoPlayId ?: return@LaunchedEffect
+        val bytes = state.mediaCache[mid] ?: return@LaunchedEffect
+        val safeId = mid.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val file = File(ctx.cacheDir, "vesten_vid_$safeId.mp4")
+        runCatching {
+            if (!file.exists() || file.length() != bytes.size.toLong()) {
+                file.writeBytes(bytes)
             }
+            viewingVideoUri = Uri.fromFile(file)
+            pendingVideoPlayId = null
         }
     }
 
@@ -294,7 +425,18 @@ fun ChatThreadScreen(
                 onSendMedia(PendingAttachment("camera.jpg", "image/jpeg", "image", bytes), replyTarget?.id)
                 replyTarget = null
             },
+            onVideoCaptured = { bytes, mime, name ->
+                onSendMedia(PendingAttachment(name, mime, "video", bytes), replyTarget?.id)
+                replyTarget = null
+            },
             onDismiss = { cameraOpen = false },
+        )
+    }
+
+    viewingVideoUri?.let { uri ->
+        VideoPlayerDialog(
+            videoUri = uri,
+            onDismiss = { viewingVideoUri = null },
         )
     }
 
@@ -570,6 +712,139 @@ fun ChatThreadScreen(
                                                 )
                                             }
                                         }
+                                    } else if (msg.mediaId != null && (msg.mediaKind == "voice" || msg.mediaKind == "audio")) {
+                                        val mid = msg.mediaId
+                                        val bytes = state.mediaCache[mid]
+                                        LaunchedEffect(mid) {
+                                            if (bytes == null && !msg.pending && !mid.startsWith("local:")) {
+                                                onEnsureMedia(mid)
+                                            }
+                                        }
+                                        val ext = when {
+                                            msg.mediaMime?.contains("ogg") == true -> "ogg"
+                                            msg.mediaMime?.contains("webm") == true -> "webm"
+                                            msg.mediaMime?.contains("mpeg") == true -> "mp3"
+                                            msg.mediaMime?.contains("wav") == true -> "wav"
+                                            else -> "m4a"
+                                        }
+                                        val audioFile = remember(mid, bytes?.size) {
+                                            bytes?.let { raw ->
+                                                runCatching {
+                                                    val safeId = mid.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                                                    val f = File(ctx.cacheDir, "vesten_aud_$safeId.$ext")
+                                                    if (!f.exists() || f.length() != raw.size.toLong()) f.writeBytes(raw)
+                                                    f
+                                                }.getOrNull()
+                                            }
+                                        }
+                                        if (audioFile != null && !msg.pending) {
+                                            VoiceNoteBubble(
+                                                audioFile = audioFile,
+                                                seed = msg.id,
+                                                durationSec = 0,
+                                                tint = if (msg.mine) outText else accent,
+                                            )
+                                        } else {
+                                            Row(
+                                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = if (msg.mine) outText else accent,
+                                                )
+                                                Text(
+                                                    if (msg.pending) "Sending voice note..." else "Loading voice note...",
+                                                    fontSize = 12.sp,
+                                                    color = if (msg.mine) outText else inText,
+                                                )
+                                            }
+                                        }
+                                    } else if (msg.mediaId != null && msg.mediaKind == "video") {
+                                        val mid = msg.mediaId
+                                        val bytes = state.mediaCache[mid]
+                                        val isLoadingThis = pendingVideoPlayId == mid && bytes == null
+                                        val sizeMb = msg.mediaSize?.takeIf { it > 0L }?.let { String.format("%.1f MB", it / (1024.0 * 1024.0)) }
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = Color.Black.copy(alpha = 0.28f),
+                                            modifier = Modifier
+                                                .widthIn(min = 210.dp, max = 250.dp)
+                                                .clickable(enabled = !msg.pending) {
+                                                    if (bytes != null) {
+                                                        val safeId = mid.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                                                        val f = File(ctx.cacheDir, "vesten_vid_$safeId.mp4")
+                                                        runCatching {
+                                                            if (!f.exists() || f.length() != bytes.size.toLong()) f.writeBytes(bytes)
+                                                            viewingVideoUri = Uri.fromFile(f)
+                                                        }
+                                                    } else {
+                                                        pendingVideoPlayId = mid
+                                                        onEnsureMedia(mid)
+                                                    }
+                                                },
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(CircleShape)
+                                                        .background((if (msg.mine) outText else accent).copy(alpha = 0.22f)),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    if (msg.pending || isLoadingThis) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(18.dp),
+                                                            strokeWidth = 2.dp,
+                                                            color = if (msg.mine) outText else accent,
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            Icons.Rounded.PlayArrow,
+                                                            contentDescription = "Play video",
+                                                            tint = if (msg.mine) outText else accent,
+                                                            modifier = Modifier.size(22.dp),
+                                                        )
+                                                    }
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        if (msg.pending) "Uploading video..." else (msg.mediaName ?: "Video"),
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = if (msg.mine) outText else inText,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        if (isLoadingThis) "Loading video..." else (sizeMb ?: "Tap to play"),
+                                                        fontSize = 11.sp,
+                                                        color = (if (msg.mine) outText else inText).copy(alpha = 0.72f),
+                                                    )
+                                                }
+                                                if (bytes != null && !msg.pending) {
+                                                    IconButton(
+                                                        onClick = {
+                                                            onSaveVideo(bytes, msg.mediaName ?: "video.mp4", msg.mediaMime ?: "video/mp4")
+                                                        },
+                                                        modifier = Modifier.size(30.dp),
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.Download,
+                                                            contentDescription = "Save video",
+                                                            tint = if (msg.mine) outText else inText,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     } else if (msg.mediaId != null) {
                                         Text("${msg.mediaKind ?: "File"}: ${msg.mediaName ?: "attachment"}", fontSize = 13.sp, color = if (msg.mine) outText else inText)
                                     }
@@ -675,36 +950,89 @@ fun ChatThreadScreen(
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-        Row(
-            modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            IconButton(
-                onClick = { cameraOpen = true },
-                modifier = Modifier.size(38.dp),
+        if (isRecordingVoice) {
+            val recTime = "%02d:%02d".format(voiceSeconds / 60, voiceSeconds % 60)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(Icons.Outlined.CameraAlt, contentDescription = stringResource(R.string.action_camera), tint = MaterialTheme.colorScheme.primary)
+                IconButton(
+                    onClick = { stopAndCleanupVoice(false) },
+                    modifier = Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.errorContainer),
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Cancel recording", tint = MaterialTheme.colorScheme.onErrorContainer)
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(0xFFD9304E)))
+                    Text("Recording voice note", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                    Text(recTime, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                }
+                IconButton(
+                    onClick = { stopAndCleanupVoice(true) },
+                    enabled = voiceSeconds >= 1,
+                    modifier = Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send voice note", tint = MaterialTheme.colorScheme.onPrimary)
+                }
             }
-            IconButton(
-                onClick = { galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                modifier = Modifier.size(38.dp),
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(Icons.Outlined.Image, contentDescription = stringResource(R.string.action_gallery), tint = MaterialTheme.colorScheme.primary)
-            }
-            IconButton(
-                onClick = { mediaPicker.launch("*/*") },
-                modifier = Modifier.size(36.dp),
-            ) {
-                Icon(Icons.Outlined.AttachFile, contentDescription = stringResource(R.string.chats_attach))
-            }
-            OutlinedTextField(value = draft, onValueChange = { draft = it }, placeholder = { Text(stringResource(R.string.chats_message_hint)) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp), maxLines = 4)
-            IconButton(
-                onClick = { val toSend = draft; val rid = replyTarget?.id; draft = ""; replyTarget = null; onSend(toSend, rid) },
-                enabled = draft.isNotBlank(),
-                modifier = Modifier.size(44.dp).clip(CircleShape).background(if (draft.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant),
-            ) {
-                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.action_send), tint = if (draft.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                IconButton(
+                    onClick = { cameraOpen = true },
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Icon(Icons.Outlined.CameraAlt, contentDescription = stringResource(R.string.action_camera), tint = MaterialTheme.colorScheme.primary)
+                }
+                IconButton(
+                    onClick = { galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Icon(Icons.Outlined.Image, contentDescription = stringResource(R.string.action_gallery), tint = MaterialTheme.colorScheme.primary)
+                }
+                IconButton(
+                    onClick = { mediaPicker.launch("*/*") },
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(Icons.Outlined.AttachFile, contentDescription = stringResource(R.string.chats_attach))
+                }
+                OutlinedTextField(value = draft, onValueChange = { draft = it }, placeholder = { Text(stringResource(R.string.chats_message_hint)) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp), maxLines = 4)
+                if (draft.isNotBlank()) {
+                    IconButton(
+                        onClick = { val toSend = draft; val rid = replyTarget?.id; draft = ""; replyTarget = null; onSend(toSend, rid) },
+                        modifier = Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.action_send), tint = MaterialTheme.colorScheme.onPrimary)
+                    }
+                } else {
+                    IconButton(
+                        onClick = {
+                            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                startVoiceRecording()
+                            } else {
+                                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
+                        modifier = Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                    ) {
+                        Icon(Icons.Outlined.Mic, contentDescription = "Record voice note", tint = MaterialTheme.colorScheme.onPrimary)
+                    }
+                }
             }
         }
     }
