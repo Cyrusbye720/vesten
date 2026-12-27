@@ -416,7 +416,7 @@ private fun VestenRoot(
                 )
             }
             composable("create") {
-                CreatePostScreen(state = state) { kind, text, audience, crewId, ttl, atts ->
+                CreatePostScreen(state = state, onLocalError = vm::showLocalError) { kind, text, audience, crewId, ttl, atts ->
                     vm.createPost(kind, text, audience, crewId, ttl, atts)
                     nav.navigate("home") { popUpTo("home") { inclusive = false } }
                 }
@@ -435,6 +435,7 @@ private fun VestenRoot(
                     onCheckUpdates = vm::checkForUpdates,
                     onInstallUpdate = vm::installUpdate,
                     onSignOut = vm::signOut,
+                    onLocalError = vm::showLocalError,
                 )
             }
             composable("user/{userId}", arguments = listOf(navArgument("userId") { type = NavType.StringType })) { back ->

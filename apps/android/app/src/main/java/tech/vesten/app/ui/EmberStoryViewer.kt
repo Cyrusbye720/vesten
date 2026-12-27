@@ -117,9 +117,7 @@ fun EmberStoryViewer(
 
     val primaryImage = current.attachments.firstOrNull { it.kind == "image" }
     val imageBytes = primaryImage?.let { state.mediaCache[it.id] }
-    val imageBitmap = remember(imageBytes) {
-        imageBytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() }
-    }
+    val imageBitmap = rememberDecodedImage(imageBytes, 1600)
 
     Dialog(
         onDismissRequest = onDismiss,

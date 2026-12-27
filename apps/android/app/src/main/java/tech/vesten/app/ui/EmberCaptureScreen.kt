@@ -65,8 +65,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,6 +98,7 @@ fun EmberCaptureScreen(
     onShare: (String, String, String, String?, Int?, List<PendingAttachment>) -> Unit,
 ) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val mainExecutor = remember(ctx) { ContextCompat.getMainExecutor(ctx) }
     val hasCamera = remember { ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) }
@@ -130,10 +135,19 @@ fun EmberCaptureScreen(
 
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
-            runCatching {
-                val raw = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching
-                capturedBytes = optimizePhotoBytes(raw)
-                capturedName = "ember-gallery.jpg"
+            scope.launch {
+                val res = withContext(Dispatchers.IO) { readUriBytesLimited(ctx, uri, 24L * 1024L * 1024L) }
+                if (res is UriReadResult.Ok) {
+                    val (optimized, _) = withContext(Dispatchers.IO) {
+                        compressImageBytes(res.bytes, "image/jpeg", maxDim = 1600, quality = 84)
+                    }
+                    capturedBytes = optimized
+                    capturedName = "ember-gallery.jpg"
+                } else if (res is UriReadResult.TooLarge) {
+                    cameraError = "Images must be ${res.limitMb} MB or smaller."
+                } else if (res is UriReadResult.Failed) {
+                    cameraError = res.message
+                }
             }
         }
     }
@@ -145,9 +159,7 @@ fun EmberCaptureScreen(
         }
     }
 
-    val previewBitmap = remember(capturedBytes) {
-        capturedBytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() }
-    }
+    val previewBitmap = rememberDecodedImage(capturedBytes, 1280)
 
     DisposableEffect(hasCamera, hasPermission, useFrontCamera, flashMode, previewBitmap == null) {
         var providerRef: ProcessCameraProvider? = null

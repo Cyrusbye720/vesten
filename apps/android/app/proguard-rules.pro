@@ -1,6 +1,8 @@
 -keep class com.sun.jna.** { *; }
 -keep class uniffi.** { *; }
+-keep class tech.vesten.app.VestenApp { *; }
 -keep class tech.vesten.app.data.** { *; }
+-keep class com.google.firebase.messaging.** { *; }
 -keep class tech.vesten.app.ui.theme.VestenThemeSpec { *; }
 -keep class tech.vesten.app.ui.theme.VestenThemeSpec$Companion { *; }
 -keep class androidx.camera.** { *; }

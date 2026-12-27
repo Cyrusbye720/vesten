@@ -87,8 +87,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -295,30 +297,41 @@ fun ChatThreadScreen(
     }
 
     fun sendPickedUri(uri: Uri, defaultMime: String, defaultName: String) {
-        runCatching {
-            val mime = ctx.contentResolver.getType(uri) ?: defaultMime
-            val kind = when {
-                mime.startsWith("image/") -> "image"
-                mime.startsWith("video/") -> "video"
-                mime.startsWith("audio/") -> "voice"
-                else -> "file"
+        val pendingReplyId = replyTarget?.id
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val mime = ctx.contentResolver.getType(uri) ?: defaultMime
+                    val kind = when {
+                        mime.startsWith("image/") -> "image"
+                        mime.startsWith("video/") -> "video"
+                        mime.startsWith("audio/") -> "voice"
+                        else -> "file"
+                    }
+                    val fallbackName = when (kind) {
+                        "video" -> "video.mp4"
+                        "voice" -> "voice.m4a"
+                        "image" -> "photo.jpg"
+                        else -> defaultName
+                    }
+                    val name = queryDisplayName(uri, fallbackName)
+                    val readResult = readUriBytesLimited(ctx, uri, 24L * 1024L * 1024L)
+                    Triple(name, mime, kind) to readResult
+                }.getOrNull()
             }
-            val fallbackName = when (kind) {
-                "video" -> "video.mp4"
-                "voice" -> "voice.m4a"
-                "image" -> "photo.jpg"
-                else -> defaultName
+            if (outcome == null) {
+                onLocalError("Could not read the selected file.")
+                return@launch
             }
-            val name = queryDisplayName(uri, fallbackName)
-            val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching
-            if (bytes.size > 24 * 1024 * 1024) {
-                onLocalError("Files must be 24 MB or smaller.")
-                return@runCatching
+            val (meta, readResult) = outcome
+            when (readResult) {
+                is UriReadResult.Ok -> {
+                    onSendMedia(PendingAttachment(meta.first, meta.second, meta.third, readResult.bytes), pendingReplyId)
+                    replyTarget = null
+                }
+                is UriReadResult.TooLarge -> onLocalError("Files must be ${readResult.limitMb} MB or smaller.")
+                is UriReadResult.Failed -> onLocalError(readResult.message)
             }
-            onSendMedia(PendingAttachment(name, mime, kind, bytes), replyTarget?.id)
-            replyTarget = null
-        }.onFailure {
-            onLocalError("Could not read the selected file.")
         }
     }
 
@@ -349,13 +362,19 @@ fun ChatThreadScreen(
             runCatching { rec.release() }
         }
         if (send && file != null && file.exists()) {
-            val bytes = runCatching { file.readBytes() }.getOrNull()
-            runCatching { file.delete() }
-            if (bytes != null && bytes.size > 512) {
-                onSendMedia(PendingAttachment("voice_${System.currentTimeMillis()}.m4a", "audio/mp4", "voice", bytes), replyTarget?.id)
-                replyTarget = null
-            } else {
-                onLocalError("Voice note was too short.")
+            val pendingReplyId = replyTarget?.id
+            replyTarget = null
+            scope.launch {
+                val bytes = withContext(Dispatchers.IO) {
+                    val data = runCatching { file.readBytes() }.getOrNull()
+                    runCatching { file.delete() }
+                    data
+                }
+                if (bytes != null && bytes.size > 512) {
+                    onSendMedia(PendingAttachment("voice_${System.currentTimeMillis()}.m4a", "audio/mp4", "voice", bytes), pendingReplyId)
+                } else {
+                    onLocalError("Voice note was too short.")
+                }
             }
         } else {
             runCatching { file?.delete() }
@@ -712,7 +731,7 @@ fun ChatThreadScreen(
                                     }
                                     if (msg.mediaId != null && msg.mediaKind == "image") {
                                         val bytes = state.mediaCache[msg.mediaId]
-                                        val bmp = remember(bytes) { bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() } }
+                                        val bmp = rememberDecodedImage(bytes, 1080)
                                         if (bmp != null) {
                                             Box(
                                                 modifier = Modifier

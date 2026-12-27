@@ -46,9 +46,7 @@ fun FullScreenImageViewer(
     onSave: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
-    val bitmap = remember(bytes) {
-        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
-    }
+    val bitmap = rememberDecodedImage(bytes, 1920)
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
 

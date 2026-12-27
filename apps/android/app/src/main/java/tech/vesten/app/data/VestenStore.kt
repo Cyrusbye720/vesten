@@ -1,6 +1,7 @@
 package tech.vesten.app.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.serialization.encodeToString
@@ -13,15 +14,29 @@ import uniffi.vesten_core.KeyRing
 
 class VestenStore(context: Context) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val prefs = EncryptedSharedPreferences.create(
-        context,
-        "vesten_secure_store",
-        MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build(),
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-    )
+    private val prefs: SharedPreferences = openSecurePrefs(context.applicationContext)
+
+    private fun openSecurePrefs(ctx: Context): SharedPreferences {
+        fun buildEncrypted(): SharedPreferences = EncryptedSharedPreferences.create(
+            ctx,
+            "vesten_secure_store",
+            MasterKey.Builder(ctx)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build(),
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+        )
+        return try {
+            buildEncrypted()
+        } catch (_: Throwable) {
+            runCatching { ctx.deleteSharedPreferences("vesten_secure_store") }
+            try {
+                buildEncrypted()
+            } catch (_: Throwable) {
+                ctx.getSharedPreferences("vesten_fallback_store", Context.MODE_PRIVATE)
+            }
+        }
+    }
 
     var token: String?
         get() = prefs.getString("token", null)

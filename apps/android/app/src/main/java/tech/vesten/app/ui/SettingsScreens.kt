@@ -45,14 +45,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import tech.vesten.app.R
+import tech.vesten.app.VestenApp
 import tech.vesten.app.data.LocaleHelper
 
 @Composable
@@ -255,6 +258,8 @@ fun AccountSettingsScreen(
 ) {
     LaunchedEffect(Unit) { onLoadData() }
     val ctx = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var crashLog by remember { mutableStateOf(VestenApp.readLastCrash(ctx)) }
     var selectedLang by remember { mutableStateOf(LocaleHelper.savedLanguage(ctx)) }
     var handleDraft by remember(state.handle) { mutableStateOf(state.handle) }
     var pinDraft by remember { mutableStateOf("") }
@@ -548,6 +553,20 @@ fun AccountSettingsScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(stringResource(R.string.settings_delete_account)) }
+                    }
+                }
+            }
+            if (!crashLog.isNullOrBlank()) {
+                item {
+                    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Diagnostics", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Text("A previous crash report was saved on this device.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { crashLog?.let { clipboard.setText(AnnotatedString(it)) } }) { Text("Copy crash log") }
+                                TextButton(onClick = { VestenApp.clearLastCrash(ctx); crashLog = null }) { Text("Clear") }
+                            }
+                        }
                     }
                 }
             }

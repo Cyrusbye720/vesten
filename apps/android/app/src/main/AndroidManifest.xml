@@ -12,6 +12,7 @@
         android:required="false" />
 
     <application
+        android:name=".VestenApp"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:localeConfig="@xml/locales_config"

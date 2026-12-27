@@ -77,7 +77,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -111,9 +115,7 @@ fun AvatarCircle(
     onClick: (() -> Unit)? = null,
 ) {
     val initials = name.trim().trimStart('@').take(2).uppercase().ifBlank { "V" }
-    val bitmap = remember(avatarBytes) {
-        avatarBytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() }
-    }
+    val bitmap = rememberDecodedImage(avatarBytes, 256)
     val ringBrush = Brush.linearGradient(
         listOf(
             MaterialTheme.colorScheme.primary,
@@ -536,20 +538,34 @@ fun HomeFeedScreen(
                         }
                         moment.attachments.forEach { att ->
                             val bytes = state.mediaCache[att.id]
-                            if (att.kind == "image" && bytes != null) {
-                                val bmp = remember(bytes) { runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
-                                if (bmp != null) {
-                                    Image(
-                                        bitmap = bmp,
-                                        contentDescription = att.name,
-                                        contentScale = ContentScale.Crop,
+                            if (att.kind == "image") {
+                                if (bytes != null) {
+                                    val bmp = rememberDecodedImage(bytes, 1280)
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp,
+                                            contentDescription = att.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(240.dp)
+                                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .clickable { viewingPhoto = bytes to att.name },
+                                        )
+                                    }
+                                } else {
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(240.dp)
+                                            .height(160.dp)
                                             .padding(horizontal = 14.dp, vertical = 6.dp)
                                             .clip(RoundedCornerShape(14.dp))
-                                            .clickable { viewingPhoto = bytes to att.name },
-                                    )
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+                                    }
                                 }
                             }
                         }
@@ -740,23 +756,45 @@ fun FriendsScreen(
 @Composable
 fun CreatePostScreen(
     state: UiState,
+    onLocalError: (String) -> Unit = {},
     onCreate: (String, String, String, String?, Int?, List<PendingAttachment>) -> Unit,
 ) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     var kind by remember { mutableStateOf("moment") }
     var audience by remember { mutableStateOf("friends") }
     var selectedCrewId by remember { mutableStateOf<String?>(null) }
     var text by remember { mutableStateOf("") }
     var ttl by remember { mutableIntStateOf(24) }
+    var picking by remember { mutableStateOf(false) }
     val pending = remember { mutableStateListOf<PendingAttachment>() }
     val crews = state.conversations.filter { it.type == "crew" }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        uris.take(4 - pending.size).forEach { uri ->
-            runCatching {
-                val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching
-                val mime = ctx.contentResolver.getType(uri) ?: "image/jpeg"
-                pending.add(PendingAttachment("photo-${pending.size + 1}.jpg", mime, "image", bytes))
+        val slots = (4 - pending.size).coerceAtLeast(0)
+        if (slots == 0 || uris.isEmpty()) return@rememberLauncherForActivityResult
+        picking = true
+        scope.launch {
+            val loaded = mutableListOf<PendingAttachment>()
+            var firstError: String? = null
+            withContext(Dispatchers.IO) {
+                uris.take(slots).forEachIndexed { idx, uri ->
+                    when (val res = readUriBytesLimited(ctx, uri, 24L * 1024L * 1024L)) {
+                        is UriReadResult.Ok -> {
+                            val mime = ctx.contentResolver.getType(uri) ?: "image/jpeg"
+                            loaded.add(PendingAttachment("photo-${pending.size + idx + 1}.jpg", mime, "image", res.bytes))
+                        }
+                        is UriReadResult.TooLarge -> {
+                            if (firstError == null) firstError = "Images must be ${res.limitMb} MB or smaller."
+                        }
+                        is UriReadResult.Failed -> {
+                            if (firstError == null) firstError = res.message
+                        }
+                    }
+                }
             }
+            picking = false
+            pending.addAll(loaded)
+            firstError?.let(onLocalError)
         }
     }
 
@@ -802,13 +840,44 @@ fun CreatePostScreen(
         }
         item {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = { picker.launch("image/*") }, enabled = pending.size < 4) {
+                OutlinedButton(onClick = { picker.launch("image/*") }, enabled = pending.size < 4 && !picking) {
                     Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.create_add_photos, pending.size))
+                    Text(if (picking) "Loading..." else stringResource(R.string.create_add_photos, pending.size))
                 }
                 if (pending.isNotEmpty()) {
                     TextButton(onClick = { pending.clear() }) { Text(stringResource(R.string.action_clear)) }
+                }
+            }
+        }
+        if (pending.isNotEmpty()) {
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(pending.size) { index ->
+                        val att = pending[index]
+                        val thumb = rememberDecodedImage(att.bytes, 360)
+                        Box(
+                            modifier = Modifier
+                                .size(92.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                        ) {
+                            if (thumb != null) {
+                                Image(bitmap = thumb, contentDescription = att.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            }
+                            IconButton(
+                                onClick = { if (index < pending.size) pending.removeAt(index) },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.6f)),
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.action_remove), tint = Color.White, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -901,8 +970,10 @@ fun ProfileScreen(
     onCheckUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
     onSignOut: () -> Unit,
+    onLocalError: (String) -> Unit = {},
 ) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     var editMode by remember { mutableStateOf(false) }
     var name by remember(state.displayName) { mutableStateOf(state.displayName) }
     var bio by remember(state.bio) { mutableStateOf(state.bio) }
@@ -910,8 +981,13 @@ fun ProfileScreen(
     val myPosts = state.moments.filter { it.authorId == state.userId && it.kind == "moment" }
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
-            runCatching {
-                ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }?.let(onUploadAvatar)
+            scope.launch {
+                val res = withContext(Dispatchers.IO) { readUriBytesLimited(ctx, uri, 24L * 1024L * 1024L) }
+                when (res) {
+                    is UriReadResult.Ok -> onUploadAvatar(res.bytes)
+                    is UriReadResult.TooLarge -> onLocalError("Avatar must be ${res.limitMb} MB or smaller.")
+                    is UriReadResult.Failed -> onLocalError(res.message)
+                }
             }
         }
     }
@@ -1002,7 +1078,42 @@ fun ProfileScreen(
         } else {
             items(myPosts, key = { it.id }) { p ->
                 Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface) {
-                    Text(p.text.ifBlank { stringResource(R.string.user_profile_posts) }, modifier = Modifier.fillMaxWidth().padding(14.dp), fontSize = 14.sp)
+                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (p.text.isNotBlank()) {
+                            Text(p.text, fontSize = 14.sp)
+                        }
+                        p.attachments.forEach { att ->
+                            if (att.kind == "image") {
+                                val bytes = state.mediaCache[att.id]
+                                val bmp = rememberDecodedImage(bytes, 960)
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp,
+                                        contentDescription = att.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(190.dp)
+                                            .clip(RoundedCornerShape(10.dp)),
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(110.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            }
+                        }
+                        if (p.text.isBlank() && p.attachments.isEmpty()) {
+                            Text(stringResource(R.string.user_profile_posts), fontSize = 14.sp)
+                        }
+                    }
                 }
             }
         }

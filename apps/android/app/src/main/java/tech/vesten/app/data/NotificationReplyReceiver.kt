@@ -36,7 +36,7 @@ class NotificationReplyReceiver : BroadcastReceiver() {
                 val env = vestenEncryptMessage(convKey, replyText)
                 api.sendMessage(conversationId, vestenNewId(), env.ciphertext, env.nonce, null)
                 NotificationHelper.cancelConversation(context, conversationId)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             } finally {
                 pending.finish()
             }

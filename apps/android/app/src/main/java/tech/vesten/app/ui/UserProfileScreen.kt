@@ -288,7 +288,7 @@ fun UserProfileScreen(
                             moment.attachments.forEach { att ->
                                 val bytes = state.mediaCache[att.id]
                                 if (att.kind == "image" && bytes != null) {
-                                    val bmp = remember(bytes) { runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
+                                    val bmp = rememberDecodedImage(bytes, 1280)
                                     if (bmp != null) {
                                         Image(
                                             bitmap = bmp,
