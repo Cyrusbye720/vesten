@@ -68,6 +68,7 @@ jobs:
             "Vesten_${VER}_macos-universal.zip" \
             "Vesten_${VER}_linux-x64.deb" \
             "Vesten_${VER}_linux-x64.tar.gz" \
+            "Vesten_${VER}_linux-x64.rpm" \
             "Vesten_${VER}_android-compose.apk" \
             "Vesten_${VER}_ios-swiftui-sim.zip"; do
             test -s "$f"
