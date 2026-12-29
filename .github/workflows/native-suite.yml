@@ -424,6 +424,19 @@ jobs:
 
           Native builds for Windows, macOS universal, Linux, Android (Kotlin and Jetpack Compose), and iOS (Swift and SwiftUI) sharing the vesten-core E2EE library.
 
+          ## What's new
+
+          - One chat thread per friend: superseded DMs after a key reset no longer appear as duplicates.
+          - Post recovery: a friend who can still open your older post can restore your access to it after a password reset.
+          - Embers: photos are no longer cropped enlarged in preview, and authors can see who has viewed an Ember.
+          - Paste images straight into the composer (web and desktop) and a larger attachment tray with thumbnails.
+          - Typing indicators now relay from desktop, Android, and iOS as well as web.
+          - Plan messages now render as plan cards in chat with date, location, and inline RSVP.
+          - Deleting a photo message now deletes the photo itself, not just the caption.
+          - Blur-up loading for photos and videos while they decrypt.
+          - Update downloads are verified against the release checksums before installing, and every app now shows release notes when an update arrives.
+          - Linux: new Fedora/RHEL RPM package alongside the Debian package and universal tarball.
+
           ## Downloads
 
           - Windows: `Vesten_0.7.11_windows-x64-setup.exe` (NSIS installer) and `Vesten_0.7.11_windows-x64.exe` (portable)
