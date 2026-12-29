@@ -64,7 +64,7 @@ function mapReleaseAssets(rawAssets: RawReleaseAsset[], proxyPrivate = false): R
     macosZip: find((name) => name.includes('macos') && name.endsWith('.zip')),
     linuxDeb: find((name) => name.endsWith('.deb')),
     linuxRpm: find((name) => name.endsWith('.rpm')),
-    sha256sums: find((name) => name === 'SHA256SUMS.txt'),
+    sha256sums: find((name) => name === 'sha256sums.txt'),
     linuxTar: find((name) => name.includes('linux') && name.endsWith('.tar.gz')),
     linuxAppImage: find((name) => name.endsWith('.appimage') && !name.endsWith('.sig')),
     android: find((name) => name.endsWith('.apk')),
