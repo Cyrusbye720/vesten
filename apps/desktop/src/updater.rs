@@ -45,13 +45,13 @@ pub fn platform_asset_url(info: &UpdateInfo) -> Option<(String, String, u64)> {
                 return Some((a.name.clone(), a.url.clone(), a.size));
             }
         }
-        if let Some(a) = &assets.linux_tar {
-            return Some((a.name.clone(), a.url.clone(), a.size));
-        } else if let Some(a) = &assets.linux_deb {
-            return Some((a.name.clone(), a.url.clone(), a.size));
-        } else if let Some(a) = &assets.linux_app_image {
+        if let Some(a) = &assets.linux_deb {
             return Some((a.name.clone(), a.url.clone(), a.size));
         } else if let Some(a) = &assets.linux_rpm {
+            return Some((a.name.clone(), a.url.clone(), a.size));
+        } else if let Some(a) = &assets.linux_tar {
+            return Some((a.name.clone(), a.url.clone(), a.size));
+        } else if let Some(a) = &assets.linux_app_image {
             return Some((a.name.clone(), a.url.clone(), a.size));
         }
     }
@@ -65,10 +65,15 @@ impl Drop for InFlightGuard {
     }
 }
 
+pub fn sums_asset_url(info: &UpdateInfo) -> Option<String> {
+    info.assets.as_ref()?.sha256sums.as_ref().map(|a| a.url.clone())
+}
+
 pub async fn download_and_verify_update(
     name: String,
     url: String,
     expected_size: u64,
+    sums_url: Option<String>,
 ) -> Result<(PathBuf, bool), String> {
     if UPDATE_IN_FLIGHT
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -128,6 +133,36 @@ pub async fn download_and_verify_update(
     }
     if bytes.len() < 100_000 || (expected_size > 0 && bytes.len() as u64 != expected_size) {
         return Err("Downloaded update was incomplete. Please try again.".to_string());
+    }
+    let Some(sums_url) = sums_url else {
+        return Err("Update verification is unavailable for this release. Please try again later.".to_string());
+    };
+    let sums_text = client
+        .get(&sums_url)
+        .send()
+        .await
+        .map_err(|_| "Could not verify the update checksum.".to_string())?
+        .error_for_status()
+        .map_err(|_| "Could not verify the update checksum.".to_string())?
+        .text()
+        .await
+        .map_err(|_| "Could not verify the update checksum.".to_string())?;
+    let expected_hash = sums_text
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let hash = parts.next()?;
+            let file = parts.next()?.trim_start_matches('*');
+            (file == name).then(|| hash.to_string())
+        })
+        .next()
+        .ok_or_else(|| "Update checksum was not found for this release.".to_string())?;
+    let actual_hash = {
+        use sha2::Digest;
+        format!("{:x}", sha2::Sha256::digest(&bytes))
+    };
+    if !actual_hash.eq_ignore_ascii_case(&expected_hash) {
+        return Err("Update checksum did not match. The download may be corrupted.".to_string());
     }
     let sig_url = format!("{url}.sig");
     if let Ok(sig_resp) = client.get(&sig_url).send().await {

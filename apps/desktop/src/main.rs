@@ -211,6 +211,7 @@ enum Message {
     SendDone(String, String, Result<MessageVm, String>),
     MutationDone(String, Result<(), String>),
     TypingDone,
+    PasteImageRequested,
     FriendHandleInput(String),
     AddFriend,
     ActionDone(Result<String, String>),
@@ -677,6 +678,19 @@ impl VestenDesktop {
                 iced::time::every(Duration::from_secs(self.refresh_secs.clamp(2, 15)))
                     .map(|_| Message::Tick),
             );
+            subs.push(iced::event::listen_raw(|event, _status, _window| {
+                if let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key, modifiers, ..
+                }) = event
+                {
+                    let is_v = matches!(key, iced::keyboard::Key::Character(ref c) if &**c == "v" || &**c == "V");
+                    let is_paste = matches!(key, iced::keyboard::Key::Named(iced::keyboard::key::Named::Paste));
+                    if modifiers.control() && (is_v || is_paste) {
+                        return Some(Message::PasteImageRequested);
+                    }
+                }
+                None
+            }));
         }
         Subscription::batch(subs)
     }
@@ -1862,6 +1876,36 @@ impl VestenDesktop {
                 }
             }
             Message::TypingDone => {}
+            Message::PasteImageRequested => {
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(|| -> Option<PendingFile> {
+                            let mut clipboard = arboard::Clipboard::new().ok()?;
+                            let image = clipboard.get_image().ok()?;
+                            let buffer = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
+                                image.width as u32,
+                                image.height as u32,
+                                image.bytes.into_owned(),
+                            )?;
+                            let mut png = Vec::new();
+                            let mut cursor = std::io::Cursor::new(&mut png);
+                            image::DynamicImage::ImageRgba8(buffer)
+                                .write_to(&mut cursor, image::ImageFormat::Png)
+                                .ok()?;
+                            Some(PendingFile {
+                                name: "pasted-image.png".to_string(),
+                                mime: "image/png".to_string(),
+                                kind: "image".to_string(),
+                                bytes: png,
+                            })
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    },
+                    Message::ChatAttachmentPicked,
+                );
+            }
             Message::DraftMessage(v) => {
                 self.draft_message = v;
                 let typing_on = self
@@ -1948,8 +1992,14 @@ impl VestenDesktop {
                 let Some(meta) = self.session.clone() else {
                     return Task::none();
                 };
+                let mut deleted_media_id: Option<String> = None;
                 if let Some(m) = self.messages.iter_mut().find(|m| m.id == mid) {
+                    deleted_media_id = m.media_id.take();
                     m.deleted = true;
+                    m.kind = "text".to_string();
+                    m.media_name = None;
+                    m.media_kind = None;
+                    m.media_size = None;
                     m.text = "Message removed".to_string();
                 }
                 let origin = self.origin.clone();
@@ -1958,6 +2008,9 @@ impl VestenDesktop {
                     async move {
                         let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
                         api.set_token(Some(meta.token));
+                        if let Some(media_id) = deleted_media_id {
+                            let _ = api.delete_media(&media_id).await;
+                        }
                         api.delete_message(&mid).await.map_err(|e| e.to_string())?;
                         Ok(())
                     },
@@ -4335,10 +4388,11 @@ impl VestenDesktop {
                         self.update_downloading = true;
                         self.error = None;
                         self.notice = Some("Downloading update...".to_string());
+                        let sums_url = updater::sums_asset_url(info);
                         return Task::perform(
                             async move {
                                 let (path, should_exit) =
-                                    updater::download_and_verify_update(name, url, size).await?;
+                                    updater::download_and_verify_update(name, url, size, sums_url).await?;
                                 let msg = if should_exit {
                                     "Installing update and restarting Vesten...".to_string()
                                 } else {
@@ -4904,6 +4958,24 @@ impl VestenDesktop {
                 btn.on_press(Message::InstallUpdate)
             };
             col = col.push(btn);
+            if let Some(notes) = &info.notes {
+                let lines: Vec<String> = notes
+                    .lines()
+                    .map(|line| {
+                        line.trim()
+                            .trim_start_matches('#')
+                            .trim()
+                            .trim_start_matches('-')
+                            .trim()
+                            .replace("**", "")
+                    })
+                    .filter(|line| line.len() > 3)
+                    .take(4)
+                    .collect();
+                if !lines.is_empty() {
+                    col = col.push(text(lines.join("\n")).size(11).color(theme::muted()));
+                }
+            }
         }
 
         col = col
