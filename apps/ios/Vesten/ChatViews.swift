@@ -373,7 +373,7 @@ struct ChatThreadView: View {
                                                         .font(.caption2)
                                                         .foregroundStyle(msg.mine ? .white.opacity(0.75) : .secondary)
                                                 }
-                                                if let mid = msg.mediaId, msg.mediaKind == "image", let data = vm.mediaCache[mid], let img = UIImage(data: data) {
+                                                if let mid = msg.mediaId, (msg.mediaKind == "image" || msg.mediaKind == "sticker"), let data = vm.mediaCache[mid], let img = UIImage(data: data) {
                                                     Button {
                                                         viewingPhoto = IdentifiableImageData(id: mid, data: data)
                                                     } label: {
@@ -397,7 +397,7 @@ struct ChatThreadView: View {
                                                         }
                                                     }
                                                     .buttonStyle(.plain)
-                                                } else if msg.mediaId != nil && msg.mediaKind == "image" {
+                                                } else if msg.mediaId != nil && (msg.mediaKind == "image" || msg.mediaKind == "sticker") {
                                                     HStack(spacing: 8) {
                                                         ProgressView().scaleEffect(0.8)
                                                         Text(msg.sendState == .sending ? "Uploading..." : "Loading photo...")

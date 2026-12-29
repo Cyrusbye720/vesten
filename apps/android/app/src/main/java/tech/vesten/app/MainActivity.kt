@@ -532,6 +532,7 @@ private fun VestenRoot(
                     onBack = { nav.popBackStack() },
                     onSend = { text, replyTo -> vm.sendMessage(cid, text, replyTo) },
                     onTyping = { vm.sendTyping(cid) },
+                    onSendSticker = { bytes, label -> vm.sendStickerMessage(cid, bytes, label) },
                     onSendMedia = { att, replyTo -> vm.sendMediaMessage(cid, att, "", replyTo) },
                     onEditMessage = { mid, txt -> vm.editMessage(cid, mid, txt) },
                     onDeleteMessage = { mid -> vm.deleteMessage(cid, mid) },

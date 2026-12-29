@@ -46,6 +46,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.GroupAdd
@@ -232,6 +233,7 @@ fun ChatThreadScreen(
     onBack: () -> Unit,
     onSend: (String, String?) -> Unit,
     onTyping: () -> Unit = {},
+    onSendSticker: (ByteArray, String) -> Unit = { _, _ -> },
     onSendMedia: (PendingAttachment, String?) -> Unit,
     onEditMessage: (String, String) -> Unit,
     onDeleteMessage: (String) -> Unit,
@@ -255,6 +257,7 @@ fun ChatThreadScreen(
     val scope = rememberCoroutineScope()
     val conv = state.conversations.firstOrNull { it.id == conversationId }
     var draft by remember { mutableStateOf("") }
+    var showStickerMaker by remember { mutableStateOf(false) }
     var replyTarget by remember { mutableStateOf<MessageView?>(null) }
     var actionTarget by remember { mutableStateOf<MessageView?>(null) }
     var editTarget by remember { mutableStateOf<MessageView?>(null) }
@@ -733,7 +736,7 @@ fun ChatThreadScreen(
                                             color = if (msg.mine) outText.copy(alpha = 0.8f) else inText.copy(alpha = 0.72f),
                                         )
                                     }
-                                    if (msg.mediaId != null && msg.mediaKind == "image") {
+                                    if (msg.mediaId != null && (msg.mediaKind == "image" || msg.mediaKind == "sticker")) {
                                         val bytes = state.mediaCache[msg.mediaId]
                                         val bmp = rememberDecodedImage(bytes, 1080)
                                         if (bmp != null) {
@@ -1186,6 +1189,12 @@ fun ChatThreadScreen(
                     Icon(Icons.Outlined.CameraAlt, contentDescription = stringResource(R.string.action_camera), tint = MaterialTheme.colorScheme.primary)
                 }
                 IconButton(
+                    onClick = { showStickerMaker = true },
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Icon(Icons.Outlined.EmojiEmotions, contentDescription = "Sticker studio", tint = MaterialTheme.colorScheme.primary)
+                }
+                IconButton(
                     onClick = { galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                     modifier = Modifier.size(38.dp),
                 ) {
@@ -1221,6 +1230,15 @@ fun ChatThreadScreen(
                 }
             }
         }
+    }
+    if (showStickerMaker) {
+        StickerMakerDialog(
+            onDismiss = { showStickerMaker = false },
+            onCreate = { bytes, label ->
+                showStickerMaker = false
+                onSendSticker(bytes, label)
+            },
+        )
     }
 }
 
