@@ -4,7 +4,19 @@ import type { ConversationView, FriendView, RawConversation } from '../types';
 
 type KeyPeer = Pick<FriendView, 'id' | 'pubBox'>;
 
-export async function openDirectConversation(friend: KeyPeer, keyring: KeyRing): Promise<string> {
+const directInFlight = new Map<string, Promise<string>>();
+
+export function openDirectConversation(friend: KeyPeer, keyring: KeyRing): Promise<string> {
+  const pending = directInFlight.get(friend.id);
+  if (pending) return pending;
+  const task = openDirectConversationInner(friend, keyring).finally(() => {
+    directInFlight.delete(friend.id);
+  });
+  directInFlight.set(friend.id, task);
+  return task;
+}
+
+async function openDirectConversationInner(friend: KeyPeer, keyring: KeyRing): Promise<string> {
   const conversationKey = createConversationKey();
   const wrappedSelf = wrapKeyFor(conversationKey, keyring.boxPublicKey);
   const wrappedOther = wrapKeyFor(conversationKey, friend.pubBox);
@@ -36,7 +48,13 @@ export async function openDirectConversation(friend: KeyPeer, keyring: KeyRing):
   const freshOther = wrapKeyFor(freshKey, friend.pubBox);
   const fresh = await api<{ id: string; existing: boolean }>('/conversations/dm', {
     method: 'POST',
-    body: { userId: friend.id, wrappedSelf: freshSelf, wrappedOther: freshOther, forceNew: true },
+    body: {
+      userId: friend.id,
+      wrappedSelf: freshSelf,
+      wrappedOther: freshOther,
+      forceNew: true,
+      expectedConversationId: response.id,
+    },
   });
   return fresh.id;
 }

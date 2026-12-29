@@ -268,7 +268,19 @@ pub async fn load_snapshot(
     let raw_convs = convs_res.map_err(|e| e.to_string())?;
     let mut conversations = Vec::new();
     let mut conv_map = HashMap::new();
+    let mut seen_dm_peers: std::collections::HashSet<String> = std::collections::HashSet::new();
     for c in raw_convs {
+        if c.conv_type == "dm" {
+            let peer_id = c
+                .members
+                .iter()
+                .find(|m| m.id != me.id)
+                .map(|m| m.id.clone())
+                .unwrap_or_default();
+            if !peer_id.is_empty() && !seen_dm_peers.insert(peer_id) {
+                continue;
+            }
+        }
         let Ok(key) = unwrap_key_for(&c.wrapped_key, &ring.box_public_key, &ring.box_private_key) else {
             continue;
         };

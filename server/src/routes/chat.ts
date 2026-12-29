@@ -128,7 +128,8 @@ chat.get('/conversations', async (c) => {
        FROM conversation_members cm
        JOIN conversations c ON c.id = cm.conversation_id
        LEFT JOIN crew_meta cmeta ON cmeta.conversation_id = c.id
-      WHERE cm.user_id = $1
+       LEFT JOIN dm_pairs dp ON dp.conversation_id = c.id
+      WHERE cm.user_id = $1 AND (c.type = 'crew' OR dp.conversation_id IS NOT NULL)
       ORDER BY COALESCE((SELECT max(m.created_at) FROM messages m WHERE m.conversation_id = c.id AND m.deleted_at IS NULL AND (m.expires_at IS NULL OR m.expires_at > now())), c.created_at) DESC`,
     [me.id],
   );
@@ -213,6 +214,7 @@ chat.post('/conversations/dm', rateLimit('dm-create', 60, 3_600_000, 'user'), as
       wrappedSelf: b64(80, 80),
       wrappedOther: b64(80, 80),
       forceNew: z.boolean().optional(),
+      expectedConversationId: uuid.optional().nullable(),
     }),
   );
   if (body.userId === me.id) throw new ApiError(400, 'VALIDATION', 'You cannot message yourself.');
@@ -222,21 +224,34 @@ chat.post('/conversations/dm', rateLimit('dm-create', 60, 3_600_000, 'user'), as
   if (await isBlockedBetween(me.id, body.userId)) throw new ApiError(403, 'BLOCKED', 'You cannot message this account.');
   const low = me.id < body.userId ? me.id : body.userId;
   const high = me.id < body.userId ? body.userId : me.id;
-  const existing = await one<{ conversation_id: string }>('SELECT conversation_id FROM dm_pairs WHERE user_low = $1 AND user_high = $2', [low, high]);
-  if (existing && !body.forceNew) return c.json({ id: existing.conversation_id, existing: true });
   const conversationId = randomId();
-  await tx(async (client) => {
+  const outcome = await tx(async (client) => {
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`dm:${low}:${high}`]);
+    const existing = (
+      await client.query<{ conversation_id: string }>('SELECT conversation_id FROM dm_pairs WHERE user_low = $1 AND user_high = $2 FOR UPDATE', [low, high])
+    ).rows[0];
+    if (existing && !body.forceNew) return { id: existing.conversation_id, existing: true };
+    if (existing && body.expectedConversationId && body.expectedConversationId !== existing.conversation_id) {
+      throw new ApiError(409, 'CONFLICT', 'This conversation was already replaced. Open it again.');
+    }
     await client.query("INSERT INTO conversations (id, type, created_by) VALUES ($1, 'dm', $2)", [conversationId, me.id]);
     await client.query(
       'INSERT INTO conversation_members (conversation_id, user_id, role, wrapped_key) VALUES ($1, $2, $3, $4), ($1, $5, $6, $7)',
       [conversationId, me.id, 'member', body.wrappedSelf, body.userId, 'member', body.wrappedOther],
     );
     if (existing) {
-      await client.query('UPDATE dm_pairs SET conversation_id = $3 WHERE user_low = $1 AND user_high = $2', [low, high, conversationId]);
+      const expected = body.expectedConversationId || existing.conversation_id;
+      const updated = await client.query(
+        'UPDATE dm_pairs SET conversation_id = $3 WHERE user_low = $1 AND user_high = $2 AND conversation_id = $4',
+        [low, high, conversationId, expected],
+      );
+      if (updated.rowCount !== 1) throw new ApiError(409, 'CONFLICT', 'This conversation was already replaced. Open it again.');
     } else {
       await client.query('INSERT INTO dm_pairs (user_low, user_high, conversation_id) VALUES ($1, $2, $3)', [low, high, conversationId]);
     }
+    return { id: conversationId, existing: false };
   });
+  if (outcome.existing) return c.json(outcome);
   hub.sendToUser(body.userId, { type: 'conversation:new', conversationId });
   hub.sendToUser(me.id, { type: 'conversation:new', conversationId });
   return c.json({ id: conversationId, existing: false }, 201);
