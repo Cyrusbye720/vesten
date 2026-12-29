@@ -2444,7 +2444,13 @@ class VestenViewModel : ViewModel() {
                 updateProgress = UpdateProgress(0L, apkAsset.size),
             )
             when (
-                val outcome = AndroidUpdater.downloadAndInstallApk(ctx, apkUrl, apkAsset.size) { p ->
+                val outcome = AndroidUpdater.downloadAndInstallApk(
+                    ctx,
+                    apkUrl,
+                    apkAsset.size,
+                    assetName = apkAsset.name,
+                    sumsUrl = update.assets?.sha256sums?.url,
+                ) { p ->
                     _state.value = _state.value.copy(updateProgress = p)
                 }
             ) {

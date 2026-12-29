@@ -430,6 +430,15 @@ fun HomeFeedScreen(
                                 Text(if (state.updateDownloading) "..." else stringResource(R.string.action_update))
                             }
                         }
+                        val changelogText = state.updateAvailable?.notes
+                            ?.lineSequence()
+                            ?.map { it.trim().trimStart('#', '-', '*', ' ').replace("**", "") }
+                            ?.filter { it.length > 3 }
+                            ?.take(3)
+                            ?.joinToString("\n")
+                        if (!changelogText.isNullOrBlank() && !state.updateDownloading) {
+                            Text(changelogText, color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 12.sp)
+                        }
                         if (state.updateDownloading) {
                             val frac = prog?.fraction
                             if (frac != null) LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
@@ -1058,6 +1067,15 @@ fun ProfileScreen(
                             Button(onClick = onInstallUpdate, enabled = !state.updateDownloading, shape = RoundedCornerShape(10.dp)) {
                                 Text(if (state.updateDownloading) "..." else stringResource(R.string.action_install))
                             }
+                        }
+                        val changelogText = state.updateAvailable?.notes
+                            ?.lineSequence()
+                            ?.map { it.trim().trimStart('#', '-', '*', ' ').replace("**", "") }
+                            ?.filter { it.length > 3 }
+                            ?.take(3)
+                            ?.joinToString("\n")
+                        if (!changelogText.isNullOrBlank() && !state.updateDownloading) {
+                            Text(changelogText, color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 12.sp)
                         }
                         if (state.updateDownloading) {
                             val frac = prog?.fraction

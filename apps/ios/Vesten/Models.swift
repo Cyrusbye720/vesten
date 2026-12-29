@@ -283,6 +283,7 @@ struct CrewInvitePreviewDTO: Codable {
 struct UpdateInfoDTO: Codable {
     let version: String?
     let url: String?
+    let notes: String?
 }
 
 struct UserTarget: Identifiable, Hashable {

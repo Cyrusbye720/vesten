@@ -379,6 +379,8 @@ pub struct ReleaseAssets {
     pub ios: Option<ReleaseAsset>,
     #[serde(rename = "iosSim")]
     pub ios_sim: Option<ReleaseAsset>,
+    #[serde(rename = "sha256sums", default)]
+    pub sha256sums: Option<ReleaseAsset>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

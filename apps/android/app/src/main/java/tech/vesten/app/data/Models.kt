@@ -351,6 +351,7 @@ data class ReleaseAssetDto(
 @Serializable
 data class ReleaseAssetsDto(
     val android: ReleaseAssetDto? = null,
+    val sha256sums: ReleaseAssetDto? = null,
 )
 
 @Serializable

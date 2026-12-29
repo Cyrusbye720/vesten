@@ -337,15 +337,30 @@ struct HomeFeedView: View {
         ScrollView {
             LazyVStack(spacing: 0) {
                 if let update = vm.updateAvailable {
-                    HStack {
-                        Image(systemName: "arrow.down.circle.fill").foregroundStyle(FrostTheme.sapphireSoft)
-                        Text(i18n.tf("home.updateAvailable", update.version ?? ""))
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        if let link = update.url, let url = URL(string: link) {
-                            Link(i18n.string(for: "home.update"), destination: url)
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(FrostTheme.glacier)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Image(systemName: "arrow.down.circle.fill").foregroundStyle(FrostTheme.sapphireSoft)
+                            Text(i18n.tf("home.updateAvailable", update.version ?? ""))
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            if let link = update.url, let url = URL(string: link) {
+                                Link(i18n.string(for: "home.update"), destination: url)
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(FrostTheme.glacier)
+                            }
+                        }
+                        if let notes = update.notes {
+                            let lines = notes
+                                .components(separatedBy: .newlines)
+                                .map { $0.trimmingCharacters(in: .whitespaces) }
+                                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "#-* ")) }
+                                .filter { $0.count > 3 }
+                                .prefix(3)
+                            if !lines.isEmpty {
+                                Text(lines.joined(separator: "\n"))
+                                    .font(.footnote)
+                                    .foregroundStyle(FrostTheme.muted)
+                            }
                         }
                     }
                     .padding(12)

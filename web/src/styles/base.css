@@ -1295,6 +1295,22 @@ dialog.modal[open] {
   color: light-dark(#6c450d, #f1c984);
 }
 
+.banner-changelog {
+  background: var(--info-soft);
+  color: var(--info);
+}
+
+.banner-changelog-list {
+  margin: 0.35rem 0 0;
+  padding-left: 1.1rem;
+  font-weight: 500;
+}
+
+.banner-changelog-details summary {
+  cursor: pointer;
+  margin-top: 0.2rem;
+}
+
 .banner-install {
   background: var(--info-soft);
   color: var(--info);

@@ -57,6 +57,8 @@ object AndroidUpdater {
         context: Context,
         url: String,
         expectedSize: Long = 0L,
+        assetName: String = "",
+        sumsUrl: String? = null,
         onProgress: (UpdateProgress) -> Unit,
     ): UpdateOutcome = withContext(Dispatchers.IO) {
         if (!canInstall(context)) {
@@ -123,6 +125,35 @@ object AndroidUpdater {
             if (!validZip) {
                 partFile.delete()
                 return@withContext UpdateOutcome.Failed("Downloaded update file was invalid. Please try again.")
+            }
+            if (sumsUrl.isNullOrBlank()) {
+                partFile.delete()
+                return@withContext UpdateOutcome.Failed("Update verification is unavailable for this release. Please try again later.")
+            }
+            val sumsText = http.newCall(Request.Builder().url(sumsUrl).build()).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body?.string()
+            }
+            val expectedHash = sumsText?.lineSequence()?.firstNotNullOfOrNull { line ->
+                val parts = line.trim().split(Regex("\\s+"))
+                if (parts.size >= 2 && parts[1].trimStart('*') == assetName) parts[0] else null
+            }
+            if (expectedHash.isNullOrBlank()) {
+                partFile.delete()
+                return@withContext UpdateOutcome.Failed("Update verification is unavailable for this release. Please try again later.")
+            }
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            partFile.inputStream().use { input ->
+                val buffer = ByteArray(16384)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    digest.update(buffer, 0, read)
+                }
+            }
+            val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
+            if (!actualHash.equals(expectedHash, ignoreCase = true)) {
+                partFile.delete()
+                return@withContext UpdateOutcome.Failed("Update checksum did not match. The download may be corrupted.")
             }
             if (apkFile.exists()) apkFile.delete()
             if (!partFile.renameTo(apkFile)) {
