@@ -277,7 +277,10 @@ fun ChatThreadScreen(
             info.totalItemsCount > 0 && lastVisible < info.totalItemsCount - 2
         }
     }
+    val typingAt = state.typingUsers[conversationId]
+    val isTyping = typingAt != null && System.currentTimeMillis() - typingAt < 4000
     val headerSubtitle = when {
+        isTyping -> "typing…"
         conv == null -> stringResource(R.string.chats_encrypted)
         conv.type == "crew" -> {
             val onlineCount = conv.members.count { it.online && it.id != state.userId }

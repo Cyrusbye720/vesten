@@ -828,10 +828,17 @@ struct ChatThreadView: View {
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
                             if current.type == "dm" {
-                                Text(DateFormatting.presenceText(online: current.online, lastSeenAt: current.lastSeenAt))
-                                    .font(.caption2)
-                                    .foregroundStyle(current.online ? FrostTheme.emerald : .secondary)
-                                    .lineLimit(1)
+                                if let typedAt = vm.typingUsers[current.id], Date().timeIntervalSince(typedAt) < 4 {
+                                    Text("typing…")
+                                        .font(.caption2)
+                                        .foregroundStyle(FrostTheme.emerald)
+                                        .lineLimit(1)
+                                } else {
+                                    Text(DateFormatting.presenceText(online: current.online, lastSeenAt: current.lastSeenAt))
+                                        .font(.caption2)
+                                        .foregroundStyle(current.online ? FrostTheme.emerald : .secondary)
+                                        .lineLimit(1)
+                                }
                             } else {
                                 Text(i18n.tf("chat.membersCount", current.members.count))
                                     .font(.caption2)

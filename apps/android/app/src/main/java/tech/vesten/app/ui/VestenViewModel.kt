@@ -187,6 +187,7 @@ data class UiState(
     val updateAvailable: UpdateInfoDto? = null,
     val updateProgress: UpdateProgress? = null,
     val updateDownloading: Boolean = false,
+    val typingUsers: Map<String, Long> = emptyMap(),
     val activeThemeId: String = VestenThemePresets.SYSTEM_ID,
     val customThemes: List<VestenThemeSpec> = emptyList(),
     val bubbleStyle: MessageStylePrefs = MessageStylePrefs(),
@@ -2523,6 +2524,9 @@ class VestenViewModel : ViewModel() {
                                     applyReadReceipt(convId, ev.userId, ev.readAt)
                                 } else if (ev.type == "conversation:delivered" && convId != null && ev.userId != null && ev.deliveredAt != null) {
                                     applyDeliveredReceipt(convId, ev.userId, ev.deliveredAt)
+                                } else if (ev.type == "typing" && convId != null && ev.userId != null && ev.userId != _state.value.userId) {
+                                    val cid = convId
+                                    _state.update { it.copy(typingUsers = it.typingUsers + (cid to System.currentTimeMillis())) }
                                 } else if (ev.type == "presence" && ev.userId != null && ev.online != null) {
                                     val uid = ev.userId
                                     val isOnline = ev.online

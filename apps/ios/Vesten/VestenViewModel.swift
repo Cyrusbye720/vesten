@@ -18,6 +18,7 @@ final class VestenViewModel: ObservableObject {
     @Published var presenceVisible = true
     @Published var typingEnabled = true
     private var lastTypingSent: [String: Date] = [:]
+    @Published var typingUsers: [String: Date] = [:]
     @Published var stepUpActive = false
     @Published var handleAvailable: Bool?
     @Published var handleReason: String?
@@ -1433,6 +1434,10 @@ final class VestenViewModel: ObservableObject {
                let uid = payload["userId"] as? String,
                let deliveredAt = payload["deliveredAt"] as? String {
                 applyDeliveredReceipt(convId: cid, recipientId: uid, deliveredAt: deliveredAt)
+            }
+        case "typing":
+            if let cid = payload["conversationId"] as? String {
+                typingUsers[cid] = Date()
             }
         case "message:new":
             if let cid = payload["conversationId"] as? String,
