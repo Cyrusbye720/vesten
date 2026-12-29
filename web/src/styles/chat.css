@@ -444,6 +444,57 @@
   color: var(--danger);
 }
 
+.msg-plan-card {
+  margin-top: 0.5rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  min-width: min(280px, 70vw);
+}
+
+.msg-plan-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.msg-plan-when,
+.msg-plan-loc,
+.msg-plan-notes {
+  margin: 0.3rem 0 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.msg-plan-rsvps {
+  display: flex;
+  gap: 0.4rem;
+  margin-top: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.msg-plan-rsvp {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 0.28rem 0.7rem;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.msg-plan-rsvp.is-active {
+  background: var(--surface);
+  border-color: var(--line-strong);
+  font-weight: 600;
+}
+
+.msg-plan-rsvp:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .msg-reactions {
   display: flex;
   flex-wrap: wrap;

@@ -471,6 +471,11 @@ impl ApiClient {
             .await
     }
 
+    pub async fn delete_media(&self, media_id: &str) -> Result<(), VestenError> {
+        self.request_ok(Method::DELETE, &format!("/media/{media_id}"), None)
+            .await
+    }
+
     pub async fn moments(
         &self,
         limit: u32,

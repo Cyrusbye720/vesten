@@ -25,7 +25,7 @@ import { useAuth } from '../context/AuthContext';
 import { useProfileModal } from '../context/ProfileModalContext';
 import { useRealtime } from '../context/RealtimeContext';
 import { useToast } from '../context/ToastContext';
-import { useCurrentConversation, useDirectory, useFriendsData } from '../hooks/queries';
+import { useCurrentConversation, useDirectory, useFriendsData, usePlansData } from '../hooks/queries';
 import { fetchDecryptedMediaBlob, uploadEncryptedMedia, useDecryptedMedia } from '../hooks/useMedia';
 import { useVoiceRecorder } from '../hooks/useVoiceRecorder';
 import { api, getErrorMessage } from '../lib/api';
@@ -36,7 +36,16 @@ import { isMobileUserAgent } from '../lib/device';
 import { formatBytes, formatClock, formatDayLabel, formatDuration, formatRelativeTime } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { dequeueMessage, enqueueMessage, listQueuedMessages } from '../lib/outbox';
-import type { ChatPayload, ConversationView, MediaMeta, MessageView, RawMessage, StickerItem } from '../types';
+import type {
+  ChatPayload,
+  ConversationView,
+  MediaMeta,
+  MessageView,
+  PlanView,
+  RawMessage,
+  RsvpStatus,
+  StickerItem,
+} from '../types';
 
 type MessagesCache = {
   messages: RawMessage[];
@@ -111,6 +120,9 @@ type MessageItemProps = {
   isDelivered: boolean;
   isSeen: boolean;
   seenLabel?: string | null;
+  plan?: PlanView | null;
+  onPlanRsvp?: (status: RsvpStatus) => void;
+  planRsvpBusy?: boolean;
   pickerOpen: boolean;
   reactionBusy: boolean;
   onOpenProfile: (target: { id?: string | null; handle?: string | null }) => void;
@@ -168,6 +180,9 @@ function MessageItem({
   isPinned,
   onEdit,
   onRequestDelete,
+  plan,
+  onPlanRsvp,
+  planRsvpBusy,
 }: MessageItemProps) {
   const reactionGroups = useMemo(() => {
     const map = new Map<string, { count: number; mine: boolean }>();
@@ -234,6 +249,44 @@ function MessageItem({
                 </p>
               ) : payload.kind === 'text' ? (
                 <em className="msg-deleted">Empty message</em>
+              ) : null}
+              {plan?.data ? (
+                <div className="msg-plan-card">
+                  <div className="msg-plan-head">
+                    <Icon name="calendar-plus" size={16} />
+                    <strong>{plan.data.title}</strong>
+                  </div>
+                  <p className="msg-plan-when">
+                    {new Date(plan.data.startsAt).toLocaleString(undefined, {
+                      weekday: 'short',
+                      month: 'short',
+                      day: 'numeric',
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })}
+                  </p>
+                  {plan.data.location ? <p className="msg-plan-loc">{plan.data.location}</p> : null}
+                  {plan.data.notes ? <p className="msg-plan-notes">{plan.data.notes}</p> : null}
+                  <div className="msg-plan-rsvps" role="group" aria-label="Your RSVP">
+                    {(
+                      [
+                        ['going', `Going${Object.values(plan.rsvpMap).filter((s) => s === 'going').length ? ` (${Object.values(plan.rsvpMap).filter((s) => s === 'going').length})` : ''}`],
+                        ['maybe', `Maybe${Object.values(plan.rsvpMap).filter((s) => s === 'maybe').length ? ` (${Object.values(plan.rsvpMap).filter((s) => s === 'maybe').length})` : ''}`],
+                        ['cant', `Can't${Object.values(plan.rsvpMap).filter((s) => s === 'cant').length ? ` (${Object.values(plan.rsvpMap).filter((s) => s === 'cant').length})` : ''}`],
+                      ] as [RsvpStatus, string][]
+                    ).map(([status, label]) => (
+                      <button
+                        key={status}
+                        type="button"
+                        className={`msg-plan-rsvp ${plan.rsvpMap[myId] === status ? 'is-active' : ''}`}
+                        disabled={planRsvpBusy || new Date(plan.data!.startsAt).getTime() < Date.now()}
+                        onClick={() => onPlanRsvp?.(status)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ) : null}
             </>
           ) : (
@@ -390,6 +443,7 @@ export function ChatThreadPage() {
     refetch: refetchConversations,
   } = useCurrentConversation(conversationId);
   const friendsQuery = useFriendsData();
+  const plansQuery = usePlansData();
   const directory = useDirectory();
   const {
     recording,
@@ -405,6 +459,7 @@ export function ChatThreadPage() {
   const [voiceSending, setVoiceSending] = useState(false);
   const [pickerFor, setPickerFor] = useState<string | null>(null);
   const [reactionBusy, setReactionBusy] = useState<string | null>(null);
+  const [planRsvpBusy, setPlanRsvpBusy] = useState<string | null>(null);
   const [replyTarget, setReplyTarget] = useState<MessageView | null>(null);
   const [editTarget, setEditTarget] = useState<MessageView | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MessageView | null>(null);
@@ -1057,6 +1112,11 @@ export function ChatThreadPage() {
     const messageId = deleteTarget.id;
     setDeleting(true);
     try {
+      const view = views.find((item) => item.id === messageId);
+      const mediaId = view?.payload?.kind === 'media' ? view.payload.media.id : null;
+      if (mediaId) {
+        await api(`/media/${mediaId}`, { method: 'DELETE' }).catch(() => undefined);
+      }
       await api(`/messages/${messageId}`, { method: 'DELETE' });
       queryClient.setQueryData<MessagesCache>(['messages', conversation.id], (cache) => {
         if (!cache) return cache;
@@ -1073,6 +1133,32 @@ export function ChatThreadPage() {
       toast(getErrorMessage(error), 'error');
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const planByMessageId = useMemo(() => {
+    const map = new Map<string, PlanView>();
+    for (const plan of plansQuery.plansQuery.data || []) {
+      if (plan.conversationId === conversationId && plan.messageId) map.set(plan.messageId, plan);
+    }
+    return map;
+  }, [plansQuery.plansQuery.data, conversationId]);
+
+  const submitPlanRsvp = async (plan: PlanView, status: RsvpStatus) => {
+    if (!conversation || planRsvpBusy || !user) return;
+    const next = plan.rsvpMap[user.id] === status ? null : status;
+    setPlanRsvpBusy(plan.id);
+    try {
+      const envelope = encryptJson(conversation.keyB64, { status: next || 'cleared' });
+      await api(`/plans/${plan.id}/rsvp`, {
+        method: 'PUT',
+        body: { ciphertext: envelope.ciphertext, nonce: envelope.nonce },
+      });
+      await queryClient.invalidateQueries({ queryKey: ['plans'] });
+    } catch (caught) {
+      toast(getErrorMessage(caught), 'error');
+    } finally {
+      setPlanRsvpBusy(null);
     }
   };
 
@@ -1276,6 +1362,12 @@ export function ChatThreadPage() {
           textareaRef.current?.focus();
         }}
         onRequestDelete={() => setDeleteTarget(message)}
+        plan={planByMessageId.get(message.id) || null}
+        planRsvpBusy={planRsvpBusy !== null}
+        onPlanRsvp={(status) => {
+          const plan = planByMessageId.get(message.id);
+          if (plan) void submitPlanRsvp(plan, status);
+        }}
       />,
     );
   }

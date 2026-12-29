@@ -1010,6 +1010,17 @@ chat.get('/media/:id', async (c) => {
   return c.body(stream);
 });
 
+chat.delete('/media/:id', async (c) => {
+  const me = c.get('user');
+  const mediaId = c.req.param('id');
+  if (!uuidSchemaCheck(mediaId)) throw new ApiError(404, 'NOT_FOUND', 'File not found.');
+  const media = await one<{ id: string; owner_id: string }>('SELECT id, owner_id FROM media WHERE id = $1', [mediaId]);
+  if (!media || media.owner_id !== me.id) throw new ApiError(404, 'NOT_FOUND', 'File not found.');
+  await q('DELETE FROM media WHERE id = $1', [mediaId]);
+  await fs.unlink(path.join(CFG.dataDir, 'media', mediaId)).catch(() => undefined);
+  return c.json({ ok: true });
+});
+
 chat.onError((error, c) => {
   if (error instanceof ApiError) {
     const status = error.status as 400;
