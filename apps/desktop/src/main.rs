@@ -210,6 +210,7 @@ enum Message {
     SendMessage,
     SendDone(String, String, Result<MessageVm, String>),
     MutationDone(String, Result<(), String>),
+    TypingDone,
     FriendHandleInput(String),
     AddFriend,
     ActionDone(Result<String, String>),
@@ -404,6 +405,7 @@ struct VestenDesktop {
     messages: Vec<MessageVm>,
     messages_next_token: Option<String>,
     draft_message: String,
+    last_typing_sent: Option<std::time::Instant>,
     search_chats: String,
     search_messages: String,
     reply_target: Option<MessageVm>,
@@ -583,6 +585,7 @@ impl VestenDesktop {
             messages: Vec::new(),
             messages_next_token: None,
             draft_message: String::new(),
+            last_typing_sent: None,
             search_chats: String::new(),
             search_messages: String::new(),
             reply_target: None,
@@ -1858,7 +1861,36 @@ impl VestenDesktop {
                     return self.load_thread_task(cid, tok);
                 }
             }
-            Message::DraftMessage(v) => self.draft_message = v,
+            Message::TypingDone => {}
+            Message::DraftMessage(v) => {
+                self.draft_message = v;
+                let typing_on = self
+                    .snap
+                    .settings
+                    .as_ref()
+                    .map(|s| s.typing_enabled)
+                    .unwrap_or(true);
+                let cooled = self
+                    .last_typing_sent
+                    .map(|t| t.elapsed() >= Duration::from_secs(3))
+                    .unwrap_or(true);
+                if typing_on && cooled && !self.draft_message.trim().is_empty() {
+                    if let (Route::Thread(cid), Some(meta)) = (&self.route, self.session.clone()) {
+                        self.last_typing_sent = Some(std::time::Instant::now());
+                        let origin = self.origin.clone();
+                        let conv = cid.clone();
+                        return Task::perform(
+                            async move {
+                                let mut api = ApiClient::new(origin).map_err(|e| e.to_string())?;
+                                api.set_token(Some(meta.token));
+                                api.send_typing(&conv).await.map_err(|e| e.to_string())?;
+                                Ok::<(), String>(())
+                            },
+                            |_| Message::TypingDone,
+                        );
+                    }
+                }
+            }
             Message::SearchChats(v) => self.search_chats = v,
             Message::SearchMessages(v) => self.search_messages = v,
             Message::SetReplyTo(m) => self.reply_target = m,

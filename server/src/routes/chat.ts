@@ -818,6 +818,23 @@ chat.delete('/messages/:id', async (c) => {
   return c.json({ ok: true });
 });
 
+chat.post('/conversations/:id/typing', rateLimit('typing', 180, 60_000, 'user'), async (c) => {
+  const me = c.get('user');
+  const conversationId = c.req.param('id');
+  await requireConversationMember(conversationId, me.id);
+  const flags = await one<{ typing_enabled: boolean; typing_visible: boolean | null }>(
+    'SELECT u.typing_enabled, cm.typing_visible FROM conversation_members cm JOIN users u ON u.id = cm.user_id WHERE cm.conversation_id = $1 AND cm.user_id = $2',
+    [conversationId, me.id],
+  );
+  if (!flags || !flags.typing_enabled || flags.typing_visible === false) return c.json({ ok: true, relayed: false });
+  const ids = await memberIdsOf(conversationId);
+  hub.sendToUsers(
+    ids.filter((id) => id !== me.id),
+    { type: 'typing', conversationId, userId: me.id },
+  );
+  return c.json({ ok: true, relayed: true });
+});
+
 chat.post('/conversations/:id/plans', rateLimit('plan-create', 60, 3_600_000, 'user'), async (c) => {
   const me = c.get('user');
   const conversationId = c.req.param('id');

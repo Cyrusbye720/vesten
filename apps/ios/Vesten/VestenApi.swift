@@ -363,6 +363,9 @@ final class VestenApi {
         let payload: [String: Any] = messageId.map { ["messageId": $0] } ?? ["messageId": NSNull()]
         _ = try await fetchData(method: "PUT", path: "/conversations/\(conversationId)/pin", body: payload)
     }
+    func sendTyping(conversationId: String) async throws {
+        _ = try await fetchData(method: "POST", path: "/conversations/\(conversationId)/typing", body: [String: Any]())
+    }
     func updateConversationPrivacy(conversationId: String, readReceiptsEnabled: Bool? = nil, typingVisible: Bool? = nil) async throws {
         var payload: [String: Any] = [:]
         if let rr = readReceiptsEnabled { payload["readReceiptsEnabled"] = rr }

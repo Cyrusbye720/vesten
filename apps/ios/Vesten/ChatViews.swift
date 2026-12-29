@@ -768,6 +768,11 @@ struct ChatThreadView: View {
                             }
                         }
                         TextField(i18n.string(for: "chat.placeholder"), text: $draft, axis: .vertical)
+                            .onChange(of: draft) { newValue in
+                                if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    vm.sendTyping(conversationId: conversation.id)
+                                }
+                            }
                             .lineLimit(1...4)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 9)

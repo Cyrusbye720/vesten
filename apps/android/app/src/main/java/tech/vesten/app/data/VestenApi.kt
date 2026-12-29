@@ -291,6 +291,10 @@ class VestenApi(private val origin: String = "https://vesten.tech") {
         })
     }
 
+    suspend fun sendTyping(conversationId: String) {
+        request("POST", "/conversations/$conversationId/typing", buildJsonObject {})
+    }
+
     suspend fun changeHandle(handle: String): String {
         val obj = json.parseToJsonElement(request("PUT", "/me/handle", buildJsonObject { put("handle", handle) })).jsonObject
         return obj["handle"]!!.jsonPrimitive.content

@@ -231,6 +231,7 @@ fun ChatThreadScreen(
     conversationId: String,
     onBack: () -> Unit,
     onSend: (String, String?) -> Unit,
+    onTyping: () -> Unit = {},
     onSendMedia: (PendingAttachment, String?) -> Unit,
     onEditMessage: (String, String) -> Unit,
     onDeleteMessage: (String) -> Unit,
@@ -1193,7 +1194,7 @@ fun ChatThreadScreen(
                 ) {
                     Icon(Icons.Outlined.AttachFile, contentDescription = stringResource(R.string.chats_attach))
                 }
-                OutlinedTextField(value = draft, onValueChange = { draft = it }, placeholder = { Text(stringResource(R.string.chats_message_hint)) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp), maxLines = 4)
+                OutlinedTextField(value = draft, onValueChange = { draft = it; if (it.isNotBlank()) onTyping() }, placeholder = { Text(stringResource(R.string.chats_message_hint)) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(24.dp), maxLines = 4)
                 if (draft.isNotBlank()) {
                     IconButton(
                         onClick = { val toSend = draft; val rid = replyTarget?.id; draft = ""; replyTarget = null; onSend(toSend, rid) },

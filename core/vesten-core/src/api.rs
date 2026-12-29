@@ -443,6 +443,15 @@ impl ApiClient {
         .await
     }
 
+    pub async fn send_typing(&self, conversation_id: &str) -> Result<(), VestenError> {
+        self.request_ok(
+            Method::POST,
+            &format!("/conversations/{conversation_id}/typing"),
+            Some(json!({})),
+        )
+        .await
+    }
+
     pub async fn react_message(
         &self,
         message_id: &str,

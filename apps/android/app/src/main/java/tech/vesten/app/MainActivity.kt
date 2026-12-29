@@ -531,6 +531,7 @@ private fun VestenRoot(
                     conversationId = cid,
                     onBack = { nav.popBackStack() },
                     onSend = { text, replyTo -> vm.sendMessage(cid, text, replyTo) },
+                    onTyping = { vm.sendTyping(cid) },
                     onSendMedia = { att, replyTo -> vm.sendMediaMessage(cid, att, "", replyTo) },
                     onEditMessage = { mid, txt -> vm.editMessage(cid, mid, txt) },
                     onDeleteMessage = { mid -> vm.deleteMessage(cid, mid) },

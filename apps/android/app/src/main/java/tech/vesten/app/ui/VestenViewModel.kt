@@ -2131,6 +2131,18 @@ class VestenViewModel : ViewModel() {
         }
     }
 
+    private var lastTypingSentAt = 0L
+
+    fun sendTyping(conversationId: String) {
+        if (!_state.value.settings.typingEnabled) return
+        val now = System.currentTimeMillis()
+        if (now - lastTypingSentAt < 3000) return
+        lastTypingSentAt = now
+        viewModelScope.launch {
+            runCatching { api.sendTyping(conversationId) }
+        }
+    }
+
     fun stepUp(password: String, onVerified: () -> Unit = {}) {
         viewModelScope.launch {
             runCatching {

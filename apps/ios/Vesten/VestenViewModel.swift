@@ -17,6 +17,7 @@ final class VestenViewModel: ObservableObject {
     @Published var discoverable = true
     @Published var presenceVisible = true
     @Published var typingEnabled = true
+    private var lastTypingSent: [String: Date] = [:]
     @Published var stepUpActive = false
     @Published var handleAvailable: Bool?
     @Published var handleReason: String?
@@ -1163,6 +1164,13 @@ final class VestenViewModel: ObservableObject {
             handle = updated; KeychainStore.save(updated, key: "handle"); await refreshAll()
         }
     }
+    func sendTyping(conversationId: String) {
+        guard typingEnabled else { return }
+        if let last = lastTypingSent[conversationId], Date().timeIntervalSince(last) < 3 { return }
+        lastTypingSent[conversationId] = Date()
+        Task { try? await api.sendTyping(conversationId: conversationId) }
+    }
+
     func updateSettings(discoverable: Bool?, presence: Bool?, typing: Bool?) async {
         try? await api.updateSettings(discoverable: discoverable, presenceVisible: presence, typingEnabled: typing); await refreshAll()
     }
