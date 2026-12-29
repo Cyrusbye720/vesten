@@ -44,6 +44,37 @@ test('conversation member serializer exposes lastSeenAt gated by presence and la
   assert.equal(hidden.online, false);
   assert.equal(hidden.lastSeenAt, null);
   assert.equal(hidden.lastReadAt, '2026-12-25T07:45:00.000Z');
+
+  const receiptsOff = serializeConversationMember(
+    {
+      user_id: 'user-3',
+      handle: 'ren',
+      role: 'member',
+      wrapped_key: 'wrapped',
+      presence_visible: true,
+      last_seen_at: seenDate,
+      last_read_at: readDate,
+      read_receipts_enabled: false,
+    },
+    () => true,
+  );
+  assert.equal(receiptsOff.lastReadAt, null);
+
+  const viewerOff = serializeConversationMember(
+    {
+      user_id: 'user-4',
+      handle: 'ivy',
+      role: 'member',
+      wrapped_key: 'wrapped',
+      presence_visible: true,
+      last_seen_at: seenDate,
+      last_read_at: readDate,
+      read_receipts_enabled: true,
+    },
+    () => true,
+    { includeReadReceipts: false },
+  );
+  assert.equal(viewerOff.lastReadAt, null);
   assert.equal(toIsoTimestamp('invalid-date'), null);
 });
 

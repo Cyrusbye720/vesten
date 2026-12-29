@@ -91,12 +91,15 @@ export function serializeConversationMember(
     presence_visible: boolean;
     last_seen_at?: string | Date | null;
     last_read_at?: string | Date | null;
+    read_receipts_enabled?: boolean | null;
     avatar_media_id?: string | null;
   },
   isOnlineFn: (userId: string) => boolean = hub.isOnline,
+  options?: { includeReadReceipts?: boolean },
 ) {
   const lastSeenIso = toIsoTimestamp(row.last_seen_at);
   const recent = lastSeenIso ? Date.now() - Date.parse(lastSeenIso) < 90_000 : false;
+  const showRead = row.read_receipts_enabled !== false && options?.includeReadReceipts !== false;
   return {
     id: row.user_id,
     handle: row.handle,
@@ -104,7 +107,7 @@ export function serializeConversationMember(
     wrappedKey: row.wrapped_key,
     online: row.presence_visible ? (isOnlineFn(row.user_id) || recent) : false,
     lastSeenAt: row.presence_visible ? lastSeenIso : null,
-    lastReadAt: toIsoTimestamp(row.last_read_at),
+    lastReadAt: showRead ? toIsoTimestamp(row.last_read_at) : null,
     avatarMediaId: row.avatar_media_id || null,
   };
 }
@@ -136,7 +139,7 @@ chat.get('/conversations', async (c) => {
   if (convRows.length === 0) return c.json({ conversations: [] });
   const ids = convRows.map((row) => row.id);
   const members = await q<any>(
-    `SELECT cm.conversation_id, cm.user_id, cm.role, cm.wrapped_key, cm.last_read_at,
+    `SELECT cm.conversation_id, cm.user_id, cm.role, cm.wrapped_key, cm.last_read_at, cm.read_receipts_enabled,
             u.handle, u.presence_visible, u.avatar_media_id,
             (SELECT max(s.last_seen_at) FROM sessions s WHERE s.user_id = u.id) AS last_seen_at
        FROM conversation_members cm JOIN users u ON u.id = cm.user_id
@@ -164,10 +167,15 @@ chat.get('/conversations', async (c) => {
       GROUP BY m.conversation_id`,
     [me.id, ids],
   );
+  const myReceiptsByConv = new Map(convRows.map((row) => [row.id, row.read_receipts_enabled !== false]));
   const memberMap = new Map<string, any[]>();
   for (const row of members) {
     const list = memberMap.get(row.conversation_id) || [];
-    list.push(serializeConversationMember(row));
+    list.push(
+      serializeConversationMember(row, hub.isOnline, {
+        includeReadReceipts: myReceiptsByConv.get(row.conversation_id) !== false,
+      }),
+    );
     memberMap.set(row.conversation_id, list);
   }
   const lastMap = new Map(lastMessages.map((row) => [row.conversation_id, row]));
@@ -658,8 +666,14 @@ chat.put('/conversations/:id/read', async (c) => {
   );
   const readAt = toIsoTimestamp(updated?.last_read_at) || new Date().toISOString();
   if (updated?.read_receipts_enabled !== false) {
-    const ids = await memberIdsOf(conversationId);
-    hub.sendToUsers(ids, buildConversationReadEvent(conversationId, me.id, readAt));
+    const recipients = await q<{ user_id: string }>(
+      'SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND (user_id = $2 OR COALESCE(read_receipts_enabled, true))',
+      [conversationId, me.id],
+    );
+    hub.sendToUsers(
+      recipients.map((row) => row.user_id),
+      buildConversationReadEvent(conversationId, me.id, readAt),
+    );
   }
   return c.json({ ok: true, readAt });
 });
