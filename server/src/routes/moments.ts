@@ -224,6 +224,19 @@ moments.get('/', async (c) => {
     list.push(row.user_id);
     holderMap.set(row.moment_id, list);
   }
+  const views = await q<any>(
+    `SELECT mv.moment_id, mv.user_id, u.handle, mv.seen_at
+       FROM moment_views mv JOIN users u ON u.id = mv.user_id
+      WHERE mv.moment_id = ANY($1::uuid[])
+      ORDER BY mv.seen_at ASC`,
+    [ids],
+  );
+  const viewMap = new Map<string, any[]>();
+  for (const row of views) {
+    const list = viewMap.get(row.moment_id) || [];
+    list.push({ userId: row.user_id, handle: row.handle, seenAt: row.seen_at });
+    viewMap.set(row.moment_id, list);
+  }
   const oldest = page[page.length - 1];
   return c.json({
     items: page.map((row) => ({
@@ -246,6 +259,7 @@ moments.get('/', async (c) => {
       warmedByMe: Boolean(row.warmed_by_me),
       warms: row.author_id === me.id ? warmMap.get(row.id) || [] : [],
       holderIds: holderMap.get(row.id) || [],
+      seenBy: row.author_id === me.id ? viewMap.get(row.id) || [] : [],
     })),
     nextPageToken: hasMore && oldest ? encodePageToken(oldest.created_at, oldest.id) : null,
   });
@@ -416,6 +430,24 @@ moments.put('/:id/rekey', rateLimit('moment-rekey', 30, 3_600_000, 'user'), asyn
     });
   }
   return c.json({ ok: true });
+});
+
+moments.post('/:id/view', rateLimit('moment-view', 600, 3_600_000, 'user'), async (c) => {
+  const me = c.get('user');
+  const momentId = c.req.param('id');
+  const moment = await requireActiveMoment(momentId);
+  if (!(await hasMomentAccess(momentId, me.id))) throw new ApiError(404, 'NOT_FOUND', 'This post is no longer available.');
+  if (moment.author_id !== me.id && (await isBlockedBetween(me.id, moment.author_id))) {
+    throw new ApiError(404, 'NOT_FOUND', 'This post is no longer available.');
+  }
+  if (moment.author_id === me.id) return c.json({ ok: true, recorded: false });
+  const inserted = await q(
+    `INSERT INTO moment_views (moment_id, user_id) VALUES ($1, $2)
+     ON CONFLICT (moment_id, user_id) DO NOTHING RETURNING user_id`,
+    [momentId, me.id],
+  );
+  if (inserted.length > 0) hub.sendToUser(moment.author_id, { type: 'moment:updated', momentId });
+  return c.json({ ok: true, recorded: inserted.length > 0 });
 });
 
 export function newMomentId(): string {

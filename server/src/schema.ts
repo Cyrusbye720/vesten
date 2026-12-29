@@ -307,6 +307,14 @@ CREATE TABLE IF NOT EXISTS moment_warms (
   PRIMARY KEY (moment_id, user_id)
 );
 
+CREATE TABLE IF NOT EXISTS moment_views (
+  moment_id uuid NOT NULL REFERENCES moments(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  seen_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (moment_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS moment_views_moment_idx ON moment_views(moment_id, seen_at);
+
 CREATE TABLE IF NOT EXISTS media (
   id uuid PRIMARY KEY,
   owner_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,

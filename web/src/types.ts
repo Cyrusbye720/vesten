@@ -236,6 +236,7 @@ export type MomentView = {
   postKeyB64: string | null;
   authorPubBox?: string;
   holderIds: string[];
+  seenBy: { userId: string; handle: string; seenAt: string }[];
   audience: MomentAudience | null;
 };
 
@@ -260,6 +261,7 @@ export type RawMoment = {
   warmedByMe: boolean;
   warms: { userId: string; handle: string; ciphertext: string; nonce: string }[];
   holderIds: string[];
+  seenBy: { userId: string; handle: string; seenAt: string }[];
 };
 
 export type MomentsPageResponse = {

@@ -326,6 +326,7 @@ function hydrateMoment(raw: RawMoment, keyring: KeyRing, myId: string): MomentVi
     postKeyB64: postKey,
     authorPubBox: raw.authorPubBox,
     holderIds: raw.holderIds || [],
+    seenBy: raw.seenBy || [],
     audience:
       content?.audience === 'friends' ||
       content?.audience === 'inner' ||

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Avatar } from './Avatar';
 import { Icon } from './GimpArt';
@@ -33,6 +33,7 @@ export function EmberViewerModal({ embers, initialId, onClose }: EmberViewerModa
   const [replyBusy, setReplyBusy] = useState(false);
   const [warmBusy, setWarmBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const viewedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!initialId) return;
@@ -59,6 +60,15 @@ export function EmberViewerModal({ embers, initialId, onClose }: EmberViewerModa
       window.removeEventListener('keydown', onKey);
     };
   }, [initialId, embers.length, onClose]);
+
+  useEffect(() => {
+    const current = embers[Math.min(index, embers.length - 1)];
+    if (!current || current.mine || !current.postKeyB64 || viewedRef.current.has(current.id)) return;
+    viewedRef.current.add(current.id);
+    void api(`/moments/${current.id}/view`, { method: 'POST' }).catch(() => {
+      viewedRef.current.delete(current.id);
+    });
+  }, [index, embers]);
 
   if (!initialId || embers.length === 0) return null;
   const active = embers[Math.min(index, embers.length - 1)];
@@ -221,6 +231,13 @@ export function EmberViewerModal({ embers, initialId, onClose }: EmberViewerModa
             <Icon name={active.warmedByMe ? 'heart-filled' : 'heart'} size={15} />
             {active.warmedByMe ? t('home.warmed') : t('home.warm')}
           </button>
+          {active.mine && active.seenBy.length > 0 ? (
+            <span className="story-seen">
+              <Icon name="eye" size={15} />
+              Seen by {active.seenBy.slice(0, 3).map((viewer) => `@${viewer.handle}`).join(', ')}
+              {active.seenBy.length > 3 ? ` and ${active.seenBy.length - 3} more` : ''}
+            </span>
+          ) : null}
           {active.postKeyB64 && keyring ? (
             <form className="story-reply-form" onSubmit={submitReply}>
               <input
