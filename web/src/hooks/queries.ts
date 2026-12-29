@@ -324,6 +324,8 @@ function hydrateMoment(raw: RawMoment, keyring: KeyRing, myId: string): MomentVi
     warms,
     mine: raw.authorId === myId,
     postKeyB64: postKey,
+    authorPubBox: raw.authorPubBox,
+    holderIds: raw.holderIds || [],
     audience:
       content?.audience === 'friends' ||
       content?.audience === 'inner' ||
@@ -334,6 +336,8 @@ function hydrateMoment(raw: RawMoment, keyring: KeyRing, myId: string): MomentVi
         : null,
   };
 }
+
+const rekeyAttempted = new Set<string>();
 
 export function useMoments(kind: 'all' | 'moment' | 'ember', archived = false) {
   const { keyring, user } = useAuth();
@@ -346,7 +350,26 @@ export function useMoments(kind: 'all' | 'moment' | 'ember', archived = false) {
       const kindQuery = kind === 'all' ? '' : `&kind=${kind}`;
       const archQuery = archived ? '&archived=1' : '';
       const response = await api<MomentsPageResponse>(`/moments?limit=40${kindQuery}${archQuery}`);
-      return response.items.map((raw) => hydrateMoment(raw, keyring, user.id));
+      const hydrated = response.items.map((raw) => hydrateMoment(raw, keyring, user.id));
+      for (const raw of response.items) {
+        const view = hydrated.find((item) => item.id === raw.id);
+        if (
+          view?.postKeyB64 &&
+          raw.authorId !== user.id &&
+          raw.authorPubBox &&
+          (raw.holderIds || []).includes(raw.authorId) &&
+          !rekeyAttempted.has(raw.id)
+        ) {
+          rekeyAttempted.add(raw.id);
+          void api(`/moments/${raw.id}/rekey`, {
+            method: 'PUT',
+            body: { targetUserId: raw.authorId, wrappedKey: wrapKeyFor(view.postKeyB64, raw.authorPubBox) },
+          }).catch(() => {
+            rekeyAttempted.delete(raw.id);
+          });
+        }
+      }
+      return hydrated;
     },
   });
 }

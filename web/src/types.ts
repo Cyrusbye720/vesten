@@ -234,6 +234,8 @@ export type MomentView = {
   warms: WarmView[];
   mine: boolean;
   postKeyB64: string | null;
+  authorPubBox?: string;
+  holderIds: string[];
   audience: MomentAudience | null;
 };
 
@@ -257,6 +259,7 @@ export type RawMoment = {
   comments: { id: string; authorId: string; authorHandle: string; ciphertext: string; nonce: string; createdAt: string }[];
   warmedByMe: boolean;
   warms: { userId: string; handle: string; ciphertext: string; nonce: string }[];
+  holderIds: string[];
 };
 
 export type MomentsPageResponse = {

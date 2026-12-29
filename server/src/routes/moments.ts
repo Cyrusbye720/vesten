@@ -217,6 +217,13 @@ moments.get('/', async (c) => {
     list.push({ userId: row.user_id, handle: row.handle, ciphertext: row.ciphertext, nonce: row.nonce });
     warmMap.set(row.moment_id, list);
   }
+  const holders = await q<any>('SELECT moment_id, user_id FROM moment_keys WHERE moment_id = ANY($1::uuid[])', [ids]);
+  const holderMap = new Map<string, string[]>();
+  for (const row of holders) {
+    const list = holderMap.get(row.moment_id) || [];
+    list.push(row.user_id);
+    holderMap.set(row.moment_id, list);
+  }
   const oldest = page[page.length - 1];
   return c.json({
     items: page.map((row) => ({
@@ -238,6 +245,7 @@ moments.get('/', async (c) => {
       comments: commentMap.get(row.id) || [],
       warmedByMe: Boolean(row.warmed_by_me),
       warms: row.author_id === me.id ? warmMap.get(row.id) || [] : [],
+      holderIds: holderMap.get(row.id) || [],
     })),
     nextPageToken: hasMore && oldest ? encodePageToken(oldest.created_at, oldest.id) : null,
   });
@@ -380,6 +388,33 @@ moments.delete('/:id/warm', async (c) => {
   const moment = await requireActiveMoment(momentId);
   await q('DELETE FROM moment_warms WHERE moment_id = $1 AND user_id = $2', [momentId, me.id]);
   hub.sendToUser(moment.author_id, { type: 'moment:updated', momentId });
+  return c.json({ ok: true });
+});
+
+moments.put('/:id/rekey', rateLimit('moment-rekey', 30, 3_600_000, 'user'), async (c) => {
+  const me = c.get('user');
+  const momentId = c.req.param('id');
+  const moment = await requireActiveMoment(momentId);
+  if (!(await hasMomentAccess(momentId, me.id))) throw new ApiError(404, 'NOT_FOUND', 'This post is no longer available.');
+  const body = await parseJson(c, z.object({ targetUserId: uuid, wrappedKey: b64(80, 80) }));
+  if (body.targetUserId !== moment.author_id) throw new ApiError(400, 'VALIDATION', 'Posts can only be restored to their author.');
+  if (moment.author_id !== me.id && (await isBlockedBetween(me.id, moment.author_id))) {
+    throw new ApiError(404, 'NOT_FOUND', 'This post is no longer available.');
+  }
+  await q(
+    `INSERT INTO moment_keys (moment_id, user_id, wrapped_key) VALUES ($1, $2, $3)
+     ON CONFLICT (moment_id, user_id) DO UPDATE SET wrapped_key = EXCLUDED.wrapped_key`,
+    [momentId, body.targetUserId, body.wrappedKey],
+  );
+  hub.sendToUser(moment.author_id, { type: 'moment:updated', momentId });
+  if (moment.author_id !== me.id) {
+    await notifyUser(moment.author_id, 'moment', me.id, momentId, { kind: moment.kind }, {
+      title: 'Vesten',
+      body: 'A friend restored access to one of your posts.',
+      url: '/',
+      tag: `moment-rekey-${momentId}`,
+    });
+  }
   return c.json({ ok: true });
 });
 
