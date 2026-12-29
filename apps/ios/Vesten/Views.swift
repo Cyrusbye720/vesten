@@ -359,7 +359,7 @@ struct HomeFeedView: View {
                             if !lines.isEmpty {
                                 Text(lines.joined(separator: "\n"))
                                     .font(.footnote)
-                                    .foregroundStyle(FrostTheme.muted)
+                                    .foregroundStyle(.secondary)
                             }
                         }
                     }
