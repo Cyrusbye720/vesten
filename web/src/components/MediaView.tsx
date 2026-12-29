@@ -201,7 +201,13 @@ export function ChatMediaView({ media, keyB64, onOpenImage }: ChatMediaProps) {
         onClick={() => onOpenImage?.(url, media.name, 'image')}
         aria-label={`Open photo ${media.name}`}
       >
-        <img src={url} alt={media.name || 'Shared photo'} className="chat-image" loading="lazy" />
+        <img
+          src={url}
+          alt={media.name || 'Shared photo'}
+          className="chat-image is-buffering-media"
+          loading="lazy"
+          onLoad={(event) => event.currentTarget.classList.add('is-loaded-media')}
+        />
       </button>
     );
   }
@@ -217,7 +223,15 @@ export function ChatMediaView({ media, keyB64, onOpenImage }: ChatMediaProps) {
     if (error || !url) return <div className="media-placeholder media-error">Video unavailable.</div>;
     return (
       <div className="chat-video-wrap">
-        <video src={url} controls preload="metadata" playsInline className="chat-video" aria-label={labelFallback} />
+        <video
+          src={url}
+          controls
+          preload="metadata"
+          playsInline
+          className="chat-video is-buffering-media"
+          aria-label={labelFallback}
+          onLoadedData={(event) => event.currentTarget.classList.add('is-loaded-media')}
+        />
         <button
           type="button"
           className="video-expand-btn"
@@ -299,7 +313,13 @@ export function MomentMediaView({ attachment, keyB64, onOpen }: MomentMediaProps
         onClick={() => onOpen?.(url, attachment.name || 'Photo', 'image')}
         aria-label={`Open photo ${attachment.name || ''}`}
       >
-        <img src={url} alt={attachment.name || 'Photo'} className="moment-image" loading="lazy" />
+        <img
+          src={url}
+          alt={attachment.name || 'Photo'}
+          className="moment-image is-buffering-media"
+          loading="lazy"
+          onLoad={(event) => event.currentTarget.classList.add('is-loaded-media')}
+        />
       </button>
     );
   }
@@ -315,7 +335,15 @@ export function MomentMediaView({ attachment, keyB64, onOpen }: MomentMediaProps
     if (error || !url) return <div className="media-placeholder media-error moment-media-placeholder">Video unavailable.</div>;
     return (
       <div className="chat-video-wrap">
-        <video src={url} controls preload="metadata" playsInline className="moment-video" aria-label={attachment.name || 'Video'} />
+        <video
+          src={url}
+          controls
+          preload="metadata"
+          playsInline
+          className="moment-video is-buffering-media"
+          aria-label={attachment.name || 'Video'}
+          onLoadedData={(event) => event.currentTarget.classList.add('is-loaded-media')}
+        />
         {onOpen ? (
           <button type="button" className="video-expand-btn" onClick={() => onOpen(url, attachment.name || 'Video', 'video')}>
             <Icon name="play" size={13} /> Fullscreen

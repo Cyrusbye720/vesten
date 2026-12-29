@@ -127,6 +127,17 @@ type MessageItemProps = {
   onRequestDelete: () => void;
 };
 
+function StagedThumb({ file }: { file: File }) {
+  const url = useMemo(() => (file.type.startsWith('image/') ? URL.createObjectURL(file) : null), [file]);
+  useEffect(() => {
+    return () => {
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [url]);
+  if (!url) return null;
+  return <img src={url} alt="" className="media-stage-thumb" />;
+}
+
 function MessageItem({
   message,
   repliedMessage,
@@ -1590,6 +1601,13 @@ export function ChatThreadPage() {
               }
               value={text}
               onChange={onTextChange}
+              onPaste={(event) => {
+                const files = event.clipboardData?.files;
+                if (files && files.length > 0 && !editTarget) {
+                  event.preventDefault();
+                  void handleFiles(files, null);
+                }
+              }}
               onKeyDown={onComposerKeyDown}
               maxLength={4000}
               disabled={voiceSending}
@@ -1655,7 +1673,8 @@ export function ChatThreadPage() {
             <div className="media-stage-list">
               {stagedFiles.map((file, idx) => (
                 <span key={`${file.name}-${idx}`} className="media-stage-chip">
-                  {file.name || 'File'}
+                  <StagedThumb file={file} />
+                  <span className="media-stage-name">{file.name || 'File'}</span>
                   <button
                     type="button"
                     aria-label="Remove"
