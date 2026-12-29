@@ -1295,6 +1295,22 @@ dialog.modal[open] {
   color: light-dark(#6c450d, #f1c984);
 }
 
+.report-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+
+.report-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
 .banner-changelog {
   background: var(--info-soft);
   color: var(--info);

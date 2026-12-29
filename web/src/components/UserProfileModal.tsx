@@ -37,6 +37,10 @@ export function UserProfileModal({
   const [busy, setBusy] = useState<string | null>(null);
   const [safetyFriend, setSafetyFriend] = useState<SafetyFriend | null>(null);
   const [confirmKind, setConfirmKind] = useState<'unfriend' | 'block' | null>(null);
+  const [showReport, setShowReport] = useState(false);
+  const [reportReason, setReportReason] = useState('');
+  const [reportDetails, setReportDetails] = useState('');
+  const [reportBusy, setReportBusy] = useState(false);
   const [storyOpenId, setStoryOpenId] = useState<string | null>(null);
 
   const resolved = useMemo(() => {
@@ -205,6 +209,29 @@ export function UserProfileModal({
     }
   };
 
+  const submitReport = async () => {
+    if (!resolved?.friend || reportBusy || reportReason.trim().length < 2) return;
+    setReportBusy(true);
+    try {
+      await api('/reports', {
+        method: 'POST',
+        body: {
+          targetUserId: resolved.friend.id,
+          reason: reportReason.trim().slice(0, 120),
+          details: reportDetails.trim().slice(0, 500),
+        },
+      });
+      toast('Thanks — your report was sent to the Vesten team.', 'success');
+      setShowReport(false);
+      setReportReason('');
+      setReportDetails('');
+    } catch (caught) {
+      toast(getErrorMessage(caught), 'error');
+    } finally {
+      setReportBusy(false);
+    }
+  };
+
   const confirmDestructive = async () => {
     if (!resolved?.friend || !confirmKind || busy) return;
     const friend = resolved.friend;
@@ -356,6 +383,9 @@ export function UserProfileModal({
                   <button type="button" className="btn btn-ghost btn-sm friend-block-btn" onClick={() => setConfirmKind('block')} disabled={Boolean(busy)}>
                     <Icon name="ban" size={15} /> {t('friends.block')}
                   </button>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowReport((value) => !value)} disabled={Boolean(busy)}>
+                    <Icon name="shield-alert" size={15} /> Report
+                  </button>
                 </>
               ) : resolved.handle && resolved.handle !== 'unknown' && user ? (
                 <button type="button" className="btn btn-primary btn-sm" onClick={() => void sendFriendRequest()} disabled={Boolean(busy)}>
@@ -364,6 +394,50 @@ export function UserProfileModal({
                 </button>
               ) : null}
             </div>
+            {showReport && resolved.friend ? (
+              <form
+                className="report-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void submitReport();
+                }}
+              >
+                <label className="field">
+                  <span className="field-label">Why are you reporting @{resolved.handle}?</span>
+                  <input
+                    type="text"
+                    value={reportReason}
+                    onChange={(event) => setReportReason(event.target.value)}
+                    placeholder="Harassment, spam, impersonation…"
+                    minLength={2}
+                    maxLength={120}
+                    required
+                    disabled={reportBusy}
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">
+                    Details <span className="field-optional">optional</span>
+                  </span>
+                  <textarea
+                    value={reportDetails}
+                    onChange={(event) => setReportDetails(event.target.value)}
+                    maxLength={500}
+                    rows={3}
+                    disabled={reportBusy}
+                  />
+                </label>
+                <div className="report-form-actions">
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowReport(false)} disabled={reportBusy}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={reportBusy || reportReason.trim().length < 2}>
+                    <Icon name={reportBusy ? 'loader' : 'shield-alert'} size={14} className={reportBusy ? 'spin' : ''} />
+                    Send report
+                  </button>
+                </div>
+              </form>
+            ) : null}
 
             <section className="user-profile-posts" aria-label={t('profile.posts')}>
               <h4 className="section-label">
